@@ -1,0 +1,13 @@
+[
+  { "name": "Steam 服务", "icon": "S", "color": "#2A475E", "order": 10, "category": "platform" },
+  { "name": "Twitch 直播", "icon": "T", "color": "#9146FF", "order": 20, "category": "platform" },
+  { "name": "Origin", "icon": "O", "color": "#F56C2D", "order": 30, "category": "platform" },
+  { "name": "Uplay", "icon": "U", "color": "#0070FF", "order": 40, "category": "platform" },
+  { "name": "公共 CDN", "icon": "C", "color": "#F5A623", "order": 50, "category": "platform" },
+  { "name": "Google 翻译", "icon": "译", "color": "#4285F4", "order": 60, "category": "platform" },
+  { "name": "Spotify", "icon": "♪", "color": "#1DB954", "order": 70, "category": "platform" },
+  { "name": "国外验证平台", "icon": "✓", "color": "#8B5CF6", "order": 80, "category": "platform" },
+  { "name": "Github", "icon": "G", "color": "#6E7681", "order": 90, "category": "platform" },
+  { "name": "Roblox", "icon": "R", "color": "#E2231A", "order": 100, "category": "platform" },
+  { "name": "Mod.io", "icon": "M", "color": "#0EA5E9", "order": 110, "category": "platform" }
+]

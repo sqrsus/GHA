@@ -1,0 +1,7 @@
+**/bin/
+**/obj/
+**/certs/
+*.user
+publish/
+*.log
+system-proxy-backup.json

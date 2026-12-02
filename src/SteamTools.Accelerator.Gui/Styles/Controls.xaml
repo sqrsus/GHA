@@ -1,0 +1,21 @@
+<Styles
+    xmlns="https://github.com/avaloniaui"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:sys="using:System">
+  <!-- 由原项目 Application/UI/Styles/Controls.xaml 精简：仅保留网络加速页面实际使用的样式 -->
+  <Styles.Resources>
+    <Thickness x:Key="TitleBarAfterMargin">0, 30, 0, 0</Thickness>
+    <sys:Char x:Key="PasswordChar">•</sys:Char>
+  </Styles.Resources>
+
+  <StyleInclude Source="/Styles/DrawingSvg.xaml" />
+  <StyleInclude Source="/Styles/Controls/PathIcon.xaml" />
+  <StyleInclude Source="/Styles/Controls/FontSizes.xaml" />
+  <StyleInclude Source="/Styles/Controls/Separator.xaml" />
+  <StyleInclude Source="/Styles/Controls/Border.xaml" />
+  <StyleInclude Source="/Styles/Controls/Button.xaml" />
+  <StyleInclude Source="/Styles/Controls/CheckBox.xaml" />
+  <StyleInclude Source="/Styles/Controls/ListBox.xaml" />
+  <StyleInclude Source="/Styles/Controls/ToggleSwitch.xaml" />
+  <StyleInclude Source="/Styles/Settings.xaml" />
+</Styles>
