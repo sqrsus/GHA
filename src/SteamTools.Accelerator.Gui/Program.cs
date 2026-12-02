@@ -21,6 +21,12 @@ namespace SteamTools.Accelerator.Gui
                 return;
             }
 
+            if (args.Any(a => string.Equals(a, "--check-settings", StringComparison.OrdinalIgnoreCase)))
+            {
+                RunSettingsCheck();
+                return;
+            }
+
             if (args.Any(a => string.Equals(a, "--render", StringComparison.OrdinalIgnoreCase)))
             {
                 RunRenderCheck();
@@ -28,6 +34,28 @@ namespace SteamTools.Accelerator.Gui
             }
 
             BuildAvaloniaApp().StartWithClassicDesktopLifetime(args);
+        }
+
+        /// <summary>
+        /// 无界面自检：实例化「加速设置」窗口，验证其 XAML、样式与 ReflectionBinding 目标均可用。
+        /// </summary>
+        private static void RunSettingsCheck()
+        {
+            var resultPath = System.IO.Path.Combine(AppContext.BaseDirectory, "check-settings.txt");
+            try
+            {
+                BuildAvaloniaApp().SetupWithoutStarting();
+                var window = new System.Application.UI.Views.Windows.ProxySettingsWindow();
+                var text = "SETTINGS_OK window=" + window.GetType().FullName + "; content=" +
+                           (window.Content?.GetType().FullName ?? "null");
+                System.IO.File.WriteAllText(resultPath, text);
+                Environment.Exit(0);
+            }
+            catch (Exception ex)
+            {
+                System.IO.File.WriteAllText(resultPath, "SETTINGS_FAIL " + ex);
+                Environment.Exit(1);
+            }
         }
 
         /// <summary>

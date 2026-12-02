@@ -202,6 +202,32 @@ dotnet publish src/SteamTools.Accelerator.Gui/SteamTools.Accelerator.Gui.csproj 
 
 GUI 运行方式：解压 `publish/SteamTools.Accelerator.Gui-win-x64.zip`，双击 `SteamTools.Accelerator.Gui.exe`。命令行自检参数：`--check`（加载 XAML）、`--check-start`（启动链路 + 端口探测后停止）、`--render`（渲染两种界面状态为 PNG）。
 
+## 五·五、免证书模式（`decryptHttps: false`，默认）
+
+默认配置不解密 HTTPS：不生成 `certs/`、不向证书存储写入任何根证书、不弹「安装证书」，浏览器看到的就是源站真实证书。
+
+**实现方式**：显式代理端点以 `decryptSsl: false` 建立，加速在 `BeforeTunnelConnectRequest`（CONNECT 阶段）完成——按域名命中规则后用自定义 DNS 解析出 IP，把这条 TCP 连接的上游端点替换掉，TLS 握手仍由浏览器与源站端到端完成。另外给端点塞一张仅存在于内存的自签证书，用于绕开 Titanium 启动时「显式端点必须有证书」的检查，从而彻底不落盘。
+
+**能力对照（实测）**
+
+| 能力 | 免证书模式 | 解密模式 |
+| --- | --- | --- |
+| 域名匹配 + 自定义 DNS + 替换上游 IP（直连换 IP） | ✅ | ✅ |
+| 实测结果 | `https://github.com` 200、`https://unpkg.com` 200、`http://example.com` 200 | 同上 |
+| 第三方镜像规则（Steam 社区/商店/更新/媒体/Chat、Twitch 网页、Origin、Uplay） | ❌ 自动跳过，回落直连 | ✅ |
+| 路径重定向（reCAPTCHA → recaptcha.net） | ❌ | ✅ |
+| 脚本注入 | ❌ | ✅ |
+| SNI 改写 / 删除 | ❌（SNI 在 ClientHello 内，非解密不可改） | ✅ |
+
+**镜像规则为何在免证书模式下必然失效（实测依据）**：`openssl s_client -connect <镜像IP>:443` 时，
+`-servername steamcommunity.rmbgame.net` 握手成功（Akamai 证书），而 `-servername steamcommunity.com` 与
+`-noservername` 都被 `write:errno=104` 直接重置。即镜像只接受自身 SNI，而原域名 SNI 会被链路重置；
+指向镜像 IP 但保持原 SNI 会立刻断开，比直连更差，所以代码在免解密模式下对镜像规则直接放行（不做改写）。
+
+**取舍**：要 Steam 社区/商店这类镜像加速，必须让程序解密 HTTPS、即必须安装根证书；只要 GitHub、公共 CDN、
+Spotify、翻译等「换 IP 直连」类加速，则不需要证书。切换方式：把 `appsettings.json` 的 `"decryptHttps"` 改为 `true`
+（或界面「加速设置」中的「解密 HTTPS（需安装根证书）」开关），启动时即会生成并请求信任根证书。
+
 ## 六、验证结果
 
 - `dotnet build SteamTools.Accelerator.sln -c Release`：**Build succeeded，0 错误**（8 个警告全部来自 FluentAvalonia 源码与 RID 提示，不影响构建）。
@@ -210,6 +236,7 @@ GUI 运行方式：解压 `publish/SteamTools.Accelerator.Gui-win-x64.zip`，双
 - GUI `--check`：`CHECK_OK`，主窗口与 `CommunityProxyPage` 均成功构造，样式与 `StaticResource` 全部解析。
 - GUI `--check-start`：`MODE=system PORT=26501 RULES=2`、`START=True`、`LISTEN_127_0_0_1_26501=True`、停止后 `RUNNING_AFTER_STOP=False`，系统代理注册表前后一致（`ProxyEnable=0`）。
 - GUI 实机交互：点击「启动加速」→ 运行态页面显示 `已加速 00:00:02`、`当前加速模式：系统代理`、已启用项目「Steam 社区」、已启用脚本「SteamTools 基础脚本示例」；期间系统代理被设置为 `localhost:26501`，点击「停止加速」后恢复 `ProxyEnable=0`。
+- 免证书模式（`decryptHttps=false`）：`--check-start` 后 `certs` 目录**不存在**、`Cert:\CurrentUser\Root|My` 中 `SteamTools Certificate Authority` 数量为 **0**，端口监听与系统代理写入/还原均正常；经代理实测 `https://github.com` 200、`https://unpkg.com` 200、`http://example.com` 200，`https://steamcommunity.com` 失败（镜像跳过后的直连在当前网络不通，属预期）。
 
 ## 七、已知限制
 

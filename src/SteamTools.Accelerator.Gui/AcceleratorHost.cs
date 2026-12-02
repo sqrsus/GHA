@@ -109,6 +109,8 @@ namespace SteamTools.Accelerator.Gui
             ProxySettings.TwoLevelAgentPortId.Value = Options.UpstreamPort;
             ProxySettings.TwoLevelAgentUserName.Value = Options.UpstreamUser;
             ProxySettings.TwoLevelAgentPassword.Value = Options.UpstreamPassword;
+            ProxySettings.OnlyEnableProxyScript.Value = Options.EnableScript;
+            ProxySettings.DecryptHttps.Value = Options.DecryptHttps;
             ProxySettings.TwoLevelAgentProxyType.Value = ParseUpstreamTypeIndex(Options.UpstreamType);
         }
 
@@ -132,6 +134,7 @@ namespace SteamTools.Accelerator.Gui
             Options.UpstreamUser = ProxySettings.TwoLevelAgentUserName.Value ?? "";
             Options.UpstreamPassword = ProxySettings.TwoLevelAgentPassword.Value ?? "";
             Options.EnableScript = enableScript;
+            Options.DecryptHttps = ProxySettings.DecryptHttps.Value;
         }
 
         public static readonly string[] UpstreamTypes = { "Socks5", "Http", "Https" };

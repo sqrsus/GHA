@@ -34,6 +34,10 @@ namespace System.Application.UI.Resx
 
         public string CommunityFix_ProxyOnlyOnScript => "仅启用脚本时启动代理";
 
+        public string CommunityFix_DecryptHttps => "解密 HTTPS（需安装根证书）";
+
+        public string CommunityFix_DecryptHttpsTip => "关闭时仅做隧道转发与域名/端点替换，不安装证书；脚本注入与路径重定向不再生效";
+
         public string CommunityFix_SetupCertificate => "安装证书";
 
         public string CommunityFix_CertificateTrust => "信任证书";

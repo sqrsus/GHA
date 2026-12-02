@@ -46,6 +46,13 @@
               <ToggleSwitch
                           IsChecked="{ReflectionBinding Source={x:Static ms:ProxySettings.OnlyEnableProxyScript},Path=Value, Mode=TwoWay}"/>
             </DockPanel>
+
+            <DockPanel>
+              <TextBlock Text="{ReflectionBinding Path=Res.CommunityFix_DecryptHttps,Mode=OneWay,Source={x:Static resx:R.Current}}"
+                         ToolTip.Tip="{ReflectionBinding Path=Res.CommunityFix_DecryptHttpsTip,Mode=OneWay,Source={x:Static resx:R.Current}}"></TextBlock>
+              <ToggleSwitch
+                          IsChecked="{ReflectionBinding Source={x:Static ms:ProxySettings.DecryptHttps},Path=Value, Mode=TwoWay}"/>
+            </DockPanel>
           </StackPanel>
         </Expander>
 

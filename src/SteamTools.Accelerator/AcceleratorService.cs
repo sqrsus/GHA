@@ -5,6 +5,7 @@ using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -57,10 +58,18 @@ namespace SteamTools.Accelerator
         {
             try
             {
-                if (!SetupCertificate())
+                if (_options.DecryptHttps)
                 {
-                    Logger.Error("证书准备失败，代理未启动。");
-                    return false;
+                    if (!SetupCertificate())
+                    {
+                        Logger.Error("证书准备失败，代理未启动。");
+                        return false;
+                    }
+                }
+                else
+                {
+                    Logger.Info("免证书模式：不解密 HTTPS，仅做隧道转发与上游端点替换；不会生成或安装根证书。");
+                    LogDecryptOnlyRules();
                 }
 
                 _proxy.ExceptionFunc = ex => Logger.Error("代理内部异常：" + ex.Message);
@@ -76,13 +85,14 @@ namespace SteamTools.Accelerator
 
                 if (!_options.IsHostsMode)
                 {
-                    _explicitEndPoint = new ExplicitProxyEndPoint(ip, _options.ProxyPort, true);
+                    _explicitEndPoint = new ExplicitProxyEndPoint(ip, _options.ProxyPort, _options.DecryptHttps);
+                    if (!_options.DecryptHttps) _explicitEndPoint.GenericCertificate = CreateTunnelPlaceholderCertificate();
                     _explicitEndPoint.BeforeTunnelConnectRequest += OnBeforeTunnelConnect;
                     _proxy.AddEndPoint(_explicitEndPoint);
                 }
                 else
                 {
-                    _proxy.AddEndPoint(new TransparentProxyEndPoint(ip, _options.HostProxyPort, true));
+                    _proxy.AddEndPoint(new TransparentProxyEndPoint(ip, _options.HostProxyPort, _options.DecryptHttps));
                     if (_options.HostHttpPort > 0)
                         _proxy.AddEndPoint(new TransparentProxyEndPoint(ip, _options.HostHttpPort, false));
 
@@ -90,7 +100,7 @@ namespace SteamTools.Accelerator
                 }
 
                 if (_options.EnableSocks5)
-                    _proxy.AddEndPoint(new SocksProxyEndPoint(ip, _options.Socks5Port, true));
+                    _proxy.AddEndPoint(new SocksProxyEndPoint(ip, _options.Socks5Port, _options.DecryptHttps));
 
                 if (_options.EnableUpstream && !string.IsNullOrWhiteSpace(_options.UpstreamHost))
                 {
@@ -476,6 +486,8 @@ namespace SteamTools.Accelerator
 
         private async Task OnResponse(object sender, SessionEventArgs e)
         {
+            // 免解密模式下拿不到 HTTPS 响应体，也不应改写任何内容。
+            if (!_options.DecryptHttps) return;
             if (!_options.EnableScript || _scripts.Count == 0) return;
 
             var request = e.HttpClient.Request;
@@ -525,12 +537,13 @@ namespace SteamTools.Accelerator
 
         private async Task OnBeforeTunnelConnect(object sender, TunnelConnectSessionEventArgs e)
         {
+            // 默认纯隧道透传：不改写 TLS，浏览器与源站端到端握手，无需根证书。
             e.DecryptSsl = false;
             if (e.HttpClient?.Request?.Host == null) return;
 
             if (e.HttpClient.Request.Host.IndexOf(_options.LocalDomain, StringComparison.OrdinalIgnoreCase) >= 0)
             {
-                e.DecryptSsl = true;
+                e.DecryptSsl = _options.DecryptHttps;
                 return;
             }
 
@@ -539,19 +552,61 @@ namespace SteamTools.Accelerator
                 foreach (var host in rule.DomainNames)
                 {
                     if (!RuleMatcher.MatchesUrl(e.HttpClient.Request.Url, host)) continue;
-                    e.DecryptSsl = true;
 
+                    // 上游端点替换在隧道层即可完成，不需要解密：TCP 连到解析出的 IP/镜像，
+                    // TLS 握手仍由浏览器与对端完成（SNI 保持原域名）。
                     if (string.Equals(rule.ProxyType, "Local", StringComparison.OrdinalIgnoreCase) ||
                         string.Equals(rule.ProxyType, "ServerAccelerate", StringComparison.OrdinalIgnoreCase))
                     {
+                        // 镜像规则依赖把 SNI 改写成镜像域名，而 SNI 在 ClientHello 内、只有解密后才能改。
+                        // 免证书模式下若仍指向镜像 IP，握手会因 SNI 仍是原域名被重置（实测 RST），
+                        // 比直连更差，因此这里直接放行不做改写。
+                        if (!_options.DecryptHttps && UsesMirror(rule)) return;
+
                         var address = ResolveTargetAddress(rule, e.HttpClient.Request.Host);
                         var ip = (await _dns.ResolveAsync(address, ResolveServerList(address), _options.Ipv6))?.FirstOrDefault();
                         if (ip != null && !IPAddress.IsLoopback(ip) && !ip.Equals(IPAddress.Any))
                             e.HttpClient.UpStreamEndPoint = new IPEndPoint(ip, rule.Port);
                     }
+
+                    // 只有显式开启解密时才终止 TLS（脚本注入 / 路径重定向 / SNI 改写依赖解密）。
+                    e.DecryptSsl = _options.DecryptHttps;
                     return;
                 }
             }
+        }
+
+        /// <summary>
+        /// 免解密模式下 Titanium 仍会检查显式端点是否具备证书，从而触发根证书创建与安装。
+        /// 这里给一个仅存在于内存、不写入证书存储的临时自签证书，绕开该检查；它从不参与握手。
+        /// </summary>
+        private static X509Certificate2 CreateTunnelPlaceholderCertificate()
+        {
+            using var rsa = RSA.Create(2048);
+            var request = new CertificateRequest("CN=SteamTools Tunnel Placeholder", rsa,
+                HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+            using var cert = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddYears(1));
+            return new X509Certificate2(cert.Export(X509ContentType.Pfx, "tunnel"), "tunnel",
+                X509KeyStorageFlags.Exportable);
+        }
+
+        /// <summary>规则是否指向第三方镜像（需要改写 SNI 才能工作）。</summary>
+        private static bool UsesMirror(AccelerationRule rule)
+            => !string.IsNullOrWhiteSpace(rule.ForwardDomainName) || !string.IsNullOrWhiteSpace(rule.ForwardDomainIP);
+
+        /// <summary>免解密模式下，把这些依赖解密的规则显式列出来，避免“勾了却没效果”的误解。</summary>
+        private void LogDecryptOnlyRules()
+        {
+            var mirror = _rules.Where(r => r.Enable && UsesMirror(r)).Select(r => r.Name).Distinct().ToArray();
+            if (mirror.Length > 0)
+                Logger.Warn("以下规则使用第三方镜像、需改写 SNI，免证书模式下不生效（保持直连）：" + string.Join("、", mirror));
+
+            var redirect = _rules.Where(r => r.Enable && r.Redirect).Select(r => r.Name).ToArray();
+            if (redirect.Length > 0)
+                Logger.Warn("以下规则依赖 HTTPS 解密（路径重定向），免证书模式下不生效：" + string.Join("、", redirect));
+
+            if (_options.EnableScript && _scripts.Count > 0)
+                Logger.Warn($"已有 {_scripts.Count} 个脚本，但脚本注入需要解密 HTTPS，免证书模式下不会注入。");
         }
 
         public void Dispose()

@@ -48,6 +48,13 @@ namespace SteamTools.Accelerator
 
         public bool TrustCertificate { get; set; } = true;
 
+        /// <summary>
+        /// 是否解密 HTTPS（TLS 中间人）。默认 false：仅做 CONNECT 隧道转发与上游端点替换，
+        /// 不生成/安装根证书，TLS 由浏览器与源站端到端完成。
+        /// 代价：脚本注入、路径重定向（reCAPTCHA）、SNI 改写在该模式下不生效。
+        /// </summary>
+        public bool DecryptHttps { get; set; }
+
         public bool EnableScript { get; set; } = true;
 
         public bool OnlySteamBrowser { get; set; }

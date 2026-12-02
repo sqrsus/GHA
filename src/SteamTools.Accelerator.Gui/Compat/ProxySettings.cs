@@ -54,6 +54,9 @@ namespace System.Application.Settings
 
         public static SettingsItem<bool> OnlyEnableProxyScript { get; } = new SettingsItem<bool>(false);
 
+        /// <summary>是否解密 HTTPS（需要安装根证书）。默认关闭：仅隧道转发，不装证书。</summary>
+        public static SettingsItem<bool> DecryptHttps { get; } = new SettingsItem<bool>(false);
+
         public static SettingsItem<bool> Socks5ProxyEnable { get; } = new SettingsItem<bool>(false);
 
         public static SettingsItem<decimal> Socks5ProxyPortId { get; } = new SettingsItem<decimal>(1080);
