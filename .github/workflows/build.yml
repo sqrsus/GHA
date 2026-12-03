@@ -99,6 +99,8 @@ jobs:
 
       # 产物缺失时直接失败，避免把空包传上去。rules.json / groups.json 是程序运行的必需文件，
       # 一旦打包遗漏，程序能启动但没有任何加速条目，属于必须在 CI 拦住的问题。
+      # 同时确认发布目录里没有残留的 zip：artifact 本身就是一个 zip 容器，
+      # 若这里再放一个 zip 进去，下载后解压一次只会得到一个压缩包（历史问题）。
       - name: 校验产物
         shell: pwsh
         run: |
@@ -113,20 +115,24 @@ jobs:
               throw "缺少产物：$path"
             }
           }
+
+          $nested = Get-ChildItem '${{ env.PUBLISH_DIR }}' -Filter *.zip -Recurse -ErrorAction SilentlyContinue
+          if ($nested) {
+            throw "发布目录中不应存在 zip：$($nested.FullName -join ', ')"
+          }
+
           Get-ChildItem '${{ env.PUBLISH_DIR }}' -Force |
             Select-Object Name, @{ n = 'MB'; e = { [math]::Round($_.Length / 1MB, 2) } } |
             Format-Table -AutoSize
 
-      - name: 打包 zip
-        shell: pwsh
-        run: |
-          Compress-Archive -Path '${{ env.PUBLISH_DIR }}/*' -DestinationPath 'publish/GHA-win-x64.zip' -Force
-
+      # 直接把发布目录交给 artifact：upload-artifact 会把目录内容打成 zip 上传，
+      # 用户下载得到的就是「一层 zip + 解压即用的 GHA.exe 与配置」。
+      # 不要先自己压一遍再上传，否则会变成 zip 套 zip。
       - name: 上传产物
         uses: actions/upload-artifact@v4
         with:
           name: ${{ env.ARTIFACT_NAME }}
-          path: publish/GHA-win-x64.zip
+          path: ${{ env.PUBLISH_DIR }}
           if-no-files-found: error
           retention-days: 30
 
@@ -140,15 +146,26 @@ jobs:
       contents: write
 
     steps:
+      # artifact 下载后已是解开的目录（里面的内容就是发布产物），
+      # Release 附件需要单个 zip，所以在这里压一次——只此一层。
       - name: 下载构建产物
         uses: actions/download-artifact@v4
         with:
           name: gha-win-x64
           path: dist
 
+      - name: 打包 Release 附件
+        run: |
+          test -f dist/GHA.exe
+          cd dist
+          # 用 * 逐个加入顶层文件，避免出现 ./ 前缀或嵌套目录
+          zip -r ../GHA-win-x64.zip *
+          cd ..
+          unzip -l GHA-win-x64.zip
+
       - name: 创建 GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/*.zip
+          files: GHA-win-x64.zip
           generate_release_notes: true
           fail_on_unmatched_files: true

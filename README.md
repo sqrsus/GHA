@@ -79,7 +79,7 @@ MainWindow ── CommunityProxyPage ─┬─ 加速服务   Accelerate_Service
 | --- | --- |
 | 加速服务 | 未启动：两栏主从视图（左侧 320px 分组列表：三态复选框、品牌色徽标、启用计数；右侧为选中分组的条目：全选、规则名、匹配域名、转发目标），配「全选 / 全不选 / 刷新 / 加速设置」。已启动：整块切换为运行态面板——`已加速 hh:mm:ss` + 当前加速模式 + 已启用项目清单（每项含解析地址与连通性结果，点「开始检测」按规则域名顺序逐个探测，任一可达即算连通）+ 底部「停止加速」。 |
 | 加速日志 | 读取 `Logger` 的内存环形缓冲（上限 1000 条，界面保留最近 500 条），带时间、级别着色、暂停与清空；新条目经 `Dispatcher.UIThread.Post` 追加并自动滚到底部。 |
-| 流量统计 | 每秒从 `TrafficStatistics` 取快照，展示活动连接、累计连接、隧道连接、请求数、上传、下载 6 张指标卡与「命中域名 Top 10」，并标注免解密模式下的统计口径。 |
+| 流量统计 | 每秒从 `TrafficStatistics` 取快照，展示活动连接、累计连接、隧道连接、请求数、上传、下载 6 张指标卡与「命中域名 Top 10」。上下行字节取自 CONNECT 隧道层的原始收发，免解密模式同样有效；请求数只在明文 HTTP / 已解密会话上可数。 |
 | 网络检测 | 7 个常用目标域名，DNS 解析 + 443 端口 TCP 连接计时（3 秒超时），显示解析地址、耗时与连通状态。 |
 
 四个标签共用同一份 `rules.json` / `groups.json` 与同一个 `ProxyService.Current`；「一键加速」= 勾选全部规则后启动，按钮文字随运行状态在「一键加速 / 停止加速」之间切换。
@@ -133,15 +133,19 @@ job build（windows-latest，30 分钟超时）
   7 dotnet publish src/GHA.Gui/GHA.csproj -r win-x64 --self-contained
       -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true
       -p:EnableCompressionInSingleFile=true → publish/win-x64
-  8 校验产物：GHA.exe / rules.json / groups.json / appsettings.json
-  9 Compress-Archive → publish/GHA-win-x64.zip
- 10 upload-artifact：gha-win-x64（保留 30 天）
+  8 校验产物：GHA.exe / rules.json / groups.json / appsettings.json，并确认发布目录无嵌套 zip
+  9 upload-artifact：直接上传 publish/win-x64 目录 → artifact gha-win-x64（保留 30 天）
         │
         ▼（仅 v* tag）
 job release（ubuntu-latest，permissions: contents: write）
-  1 download-artifact: gha-win-x64 → dist
-  2 softprops/action-gh-release：上传 dist/*.zip，自动生成 release notes
+  1 download-artifact: gha-win-x64 → dist（解开的目录）
+  2 zip 一次 → GHA-win-x64.zip（单层压缩）
+  3 softprops/action-gh-release：上传 GHA-win-x64.zip，自动生成 release notes
 ```
+
+artifact 与 Release 附件都只有一层压缩：`upload-artifact` 本身会把目录内容打成 zip，
+因此不再在 CI 里预先把发布目录压成 zip，否则下载后会出现「解压一次仍是压缩包」的情况。
+从 Actions 页面下载 `gha-win-x64.zip` 解压一次，即可得到 `GHA.exe` 与三个 json 配置。
 
 与修改前相比，移除了控制台版的 publish、产物校验、zip 打包与 artifact 条目；`concurrency` 取消旧构建、`paths-ignore` 跳过文档改动、PR 不触发 Release 的逻辑保持原样。
 
@@ -202,9 +206,10 @@ GUI 自检参数：
 - 实机截图（`--tab` + `--autostart` + `--probe`）：
   - 加速服务（未启动）：`已启用 9 / 15 条，共 7 个分组`，左侧 Origin / Uplay / 公共 CDN / 国外验证平台 / Github / Roblox / Mod.io，右侧随选中分组切换。
   - 加速日志（运行中）：5 条，含「免证书模式」说明、两条镜像 / 重定向规则跳过告警、系统代理已设置、代理已启动（`规则 15 条，启用 9 条`）。
-  - 流量统计：未启动时 6 张卡全 0 并显示空态；运行后出现活动连接、累计连接、隧道连接与 Top 域名记录。
+  - 流量统计：未启动时 6 张卡全 0 并显示空态；运行后 `累计连接 7 / 隧道连接 5 / 请求数 2 / 上传 4.88 KB / 下载 543.75 KB`，Top 域名列出 `cdn.jsdelivr.net`、`example.com`、`github.com`、`unpkg.com` 等。
   - 加速服务（运行态）：`已加速 00:00:11`、`当前加速模式：系统代理`、9 个已启用项目；点「开始检测」后 `完成：8 / 9 个项目可连通`，`Github Gist` 为连接超时，`Github Raw` 经规则内备用域名回退后通过。
   - 网络检测：7 个目标域名均返回解析地址与耗时，不可达项显示「连接超时」。
+- 日志诊断：无正文响应（204 / 304）不再抛 `Response don't have a body.`；代理异常会带出会话域名，15 秒内的重复错误合并计数（实测 6 个并发失败只留 1 条 ERROR + 1 条「另有 5 次重复」）。
 - 测试结束系统代理已还原（`ProxyEnable=0`、`ProxyServer` 为空），无残留进程。
 
 ## 十、已知限制

@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Net;
+using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
@@ -10,10 +11,12 @@ using System.Text;
 using System.Threading.Tasks;
 using Titanium.Web.Proxy;
 using Titanium.Web.Proxy.EventArguments;
+using Titanium.Web.Proxy.Exceptions;
 using Titanium.Web.Proxy.Http;
 using Titanium.Web.Proxy.Models;
 using Titanium.Web.Proxy.Network;
 using Titanium.Web.Proxy.StreamExtended.Models;
+using Titanium.Web.Proxy.StreamExtended.Network;
 
 namespace GHA
 {
@@ -31,6 +34,14 @@ namespace GHA
         private readonly ProxyServer _proxy = new ProxyServer();
         private ExplicitProxyEndPoint? _explicitEndPoint;
         private bool _disposed;
+        private bool _stopped;
+
+        // 代理内部异常日志的合并状态：同一类错误在短时间内会按连接刷屏，合并后只保留计数。
+        private readonly object _errorLogSync = new object();
+        private string _lastErrorText = string.Empty;
+        private DateTime _lastErrorAt;
+        private int _mergedErrorCount;
+        private static readonly TimeSpan ErrorMergeWindow = TimeSpan.FromSeconds(15);
 
         public AcceleratorService(AcceleratorOptions options, IReadOnlyCollection<AccelerationRule> rules)
         {
@@ -64,7 +75,7 @@ namespace GHA
                     LogDecryptOnlyRules();
                 }
 
-                _proxy.ExceptionFunc = ex => Logger.Error("代理内部异常：" + DescribeException(ex));
+                _proxy.ExceptionFunc = LogProxyException;
                 _proxy.EnableHttp2 = true;
                 _proxy.EnableConnectionPool = true;
                 _proxy.CheckCertificateRevocation = X509RevocationMode.NoCheck;
@@ -73,10 +84,12 @@ namespace GHA
                 _proxy.BeforeResponse += OnResponse;
                 _proxy.ServerCertificateValidationCallback += OnCertificateValidation;
 
-                // 流量统计接线：连接数为 socket 级（隧道模式同样有效）；
-                // 请求数与字节数依赖解密（BeforeResponse 只在可解析的会话上触发）。
-                // 注：Titanium 的 OnRequestBodyWrite / OnResponseBodyWrite 仅在 DEBUG 构建中存在，
-                // 因此字节数改用 HTTP 头里的 Content-Length，chunked 响应不计入。
+                // 流量统计接线：
+                //   连接数 —— socket 级计数，隧道/解密模式均有效；
+                //   上/下行字节 —— CONNECT 隧道由 OnBeforeTunnelConnect 里的原始字节事件统计（免解密也有效）；
+                //   请求数/响应数 —— 只有可解析的会话才有（明文 HTTP 或已解密 HTTPS）。
+                // 注：Titanium 的 OnRequestBodyWrite / OnResponseBodyWrite 只在 DEBUG 构建里触发，
+                // 因此明文 HTTP 的字节仍按 Content-Length 头估算（chunked 响应不计入）。
                 _proxy.ClientConnectionCountChanged += (_, __) => Traffic.SetActiveConnections(_proxy.ClientConnectionCount);
                 _proxy.OnClientConnectionCreate += (_, __) =>
                 {
@@ -146,6 +159,11 @@ namespace GHA
 
         public void Stop()
         {
+            // 界面关闭时 Shutdown 与 Dispose 都会走到这里，重复执行会导致
+            // 「系统代理已还原」「代理已停止」各打两遍，因此只做一次。
+            if (_stopped) return;
+            _stopped = true;
+
             try
             {
                 if (_proxy.ProxyRunning)
@@ -165,6 +183,7 @@ namespace GHA
                 }
 
                 if (_options.IsHostsMode && _options.ManageHosts) _hosts.RemoveHostsByTag();
+                FlushMergedErrors();
                 Logger.Info("代理已停止。");
             }
             catch (Exception ex)
@@ -355,7 +374,7 @@ namespace GHA
                     if (e.HttpClient.UpStreamEndPoint == null)
                     {
                         var address = ResolveTargetAddress(rule, request.Host);
-                        var ip = (await _dns.ResolveAsync(address, ResolveServerList(address), _options.Ipv6))?.FirstOrDefault();
+                        var ip = await ResolveFirstAsync(address);
                         if (ip == null || IPAddress.IsLoopback(ip) || ip.Equals(IPAddress.Any))
                         {
                             Logger.Warn($"跳过规则 {rule.Name}：目标 {address} 解析为不可用地址。");
@@ -387,7 +406,7 @@ namespace GHA
 
             if (!matched && e.ClientRemoteEndPoint != null && IPAddress.IsLoopback(e.ClientRemoteEndPoint.Address))
             {
-                var ip = (await _dns.ResolveAsync(request.Host, AliOrNull(), _options.Ipv6))?.FirstOrDefault();
+                var ip = await ResolveFirstAsync(request.Host);
                 if (ip == null || IPAddress.IsLoopback(ip)) e.TerminateSession();
                 else e.HttpClient.UpStreamEndPoint = new IPEndPoint(ip, e.ClientRemoteEndPoint.Port);
             }
@@ -432,9 +451,13 @@ namespace GHA
         {
             Traffic.CountResponse();
 
-            // 字节数按报文长度估算：优先读 Content-Length 头，其次取代理解析出的长度与已缓冲正文长度。
-            Traffic.CountBytes(false, ResolveLength(e.HttpClient.Response));
-            Traffic.CountBytes(true, ResolveLength(e.HttpClient.Request));
+            // CONNECT 隧道会话的字节由隧道层原始收发统计（见 OnBeforeTunnelConnect），
+            // 这里只补明文 HTTP，避免同一段流量被记两遍。
+            if (e.HttpClient.ConnectRequest == null)
+            {
+                Traffic.CountBytes(false, ResolveLength(e.HttpClient.Response));
+                Traffic.CountBytes(true, ResolveLength(e.HttpClient.Request));
+            }
 
             return Task.CompletedTask;
         }
@@ -443,6 +466,13 @@ namespace GHA
         {
             // 默认纯隧道透传：不改写 TLS，浏览器与源站端到端握手，无需根证书。
             e.DecryptSsl = false;
+
+            // 隧道层的字节统计。加密载荷无法在 HTTP 层拆包，但 Titanium 在 CONNECT 会话上
+            // 暴露原始字节事件：DataSent = 客户端发往目标（上行），DataReceived = 目标回给客户端（下行）。
+            // 免证书模式下这是唯一能拿到真实吞吐的位置，也是「上传 / 下载」长期为 0 B 的根因修复点。
+            e.DataSent += (_, args) => Traffic.CountBytes(true, args.Count);
+            e.DataReceived += (_, args) => Traffic.CountBytes(false, args.Count);
+
             if (e.HttpClient?.Request?.Host == null) return;
 
             Traffic.CountTunnel(e.HttpClient.Request.Host);
@@ -464,7 +494,7 @@ namespace GHA
                         if (!_options.DecryptHttps && UsesMirror(rule)) return;
 
                         var address = ResolveTargetAddress(rule, e.HttpClient.Request.Host);
-                        var ip = (await _dns.ResolveAsync(address, ResolveServerList(address), _options.Ipv6))?.FirstOrDefault();
+                        var ip = await ResolveFirstAsync(address);
                         if (ip != null && !IPAddress.IsLoopback(ip) && !ip.Equals(IPAddress.Any))
                             e.HttpClient.UpStreamEndPoint = new IPEndPoint(ip, rule.Port);
                     }
@@ -476,22 +506,116 @@ namespace GHA
             }
         }
 
-        /// <summary>取报文长度：优先 Content-Length 头，其次代理解析值，最后取已缓冲正文长度。</summary>
+        /// <summary>
+        /// 取报文长度：只读 Content-Length 头所对应的 <see cref="RequestResponseBase.ContentLength"/>。
+        /// 不能用 Body —— 204 / 304 等无正文响应会抛 BodyNotFoundException，
+        /// 该异常在 BeforeResponse 里抛出会中断整条会话（日志中的「Response don't have a body.」即此）。
+        /// </summary>
         private static long ResolveLength(RequestResponseBase? message)
         {
             if (message == null) return -1;
+            var length = message.ContentLength;
+            return length > 0 ? length : -1;
+        }
 
-            var raw = message.Headers.GetFirstHeader("Content-Length")?.Value;
-            if (long.TryParse(raw, out var parsed) && parsed > 0) return parsed;
+        /// <summary>
+        /// 解析转发目标的第一个地址。首选自定义 DNS / 系统 DNS，返回空（NO_DATA）时回退公共 DNS，
+        /// 避免把「解析结果为空」直接当成「域名不可用」而放弃加速。
+        /// </summary>
+        private async Task<IPAddress?> ResolveFirstAsync(string address)
+        {
+            var servers = ResolveServerList(address);
+            var ip = (await _dns.ResolveAsync(address, servers, _options.Ipv6))?.FirstOrDefault();
+            if (ip != null) return ip;
 
-            if (message.ContentLength > 0) return message.ContentLength;
+            var fallback = servers == null ? DnsResolver.AliDns : null;
+            return (await _dns.ResolveAsync(address, fallback, _options.Ipv6))?.FirstOrDefault();
+        }
 
-            var body = message.Body;
-            return body != null && body.Length > 0 ? body.Length : -1;
+        /// <summary>
+        /// 代理内部异常统一出口：补上会话域名（否则只有库的英文套话无法定位），
+        /// 并把 15 秒内完全相同的错误合并计数，避免一次断网刷出整屏同样的 ERROR。
+        /// </summary>
+        private void LogProxyException(Exception ex)
+        {
+            var text = "代理内部异常：" + DescribeException(ex)
+                       + DescribeSessionHost(ex) + DescribeCauseHint(ex);
+            var merged = 0;
+
+            lock (_errorLogSync)
+            {
+                var now = DateTime.UtcNow;
+                if (text == _lastErrorText && now - _lastErrorAt < ErrorMergeWindow)
+                {
+                    _mergedErrorCount++;
+                    _lastErrorAt = now;
+                    return;
+                }
+
+                merged = _mergedErrorCount;
+                _mergedErrorCount = 0;
+                _lastErrorText = text;
+                _lastErrorAt = now;
+            }
+
+            if (merged > 0)
+                Logger.Warn($"上一类代理异常在 {ErrorMergeWindow.TotalSeconds:0} 秒内重复出现 {merged} 次，已合并显示。");
+
+            Logger.Error(text);
+        }
+
+        /// <summary>把尚未汇报的合并计数补一条 WARN，避免「被合并的错误」在日志里彻底消失。</summary>
+        private void FlushMergedErrors()
+        {
+            int merged;
+            lock (_errorLogSync)
+            {
+                merged = _mergedErrorCount;
+                _mergedErrorCount = 0;
+            }
+
+            if (merged > 0)
+                Logger.Warn($"本次运行中同类代理异常另有 {merged} 次重复（已合并显示）。");
+        }
+
+        /// <summary>从代理异常（可能被多层包装）中取出会话域名，拼成「（host）」后缀。</summary>
+        private static string DescribeSessionHost(Exception ex)
+        {
+            try
+            {
+                for (var current = ex; current != null; current = current.InnerException)
+                {
+                    var host = (current as ProxyHttpException)?.Session?.HttpClient?.Request?.Host;
+                    if (!string.IsNullOrWhiteSpace(host)) return $"（{host}）";
+                }
+            }
+            catch
+            {
+                // 会话可能已释放，取不到域名不影响记录异常本身
+            }
+
+            return string.Empty;
+        }
+
+        /// <summary>
+        /// 把常见的底层失败翻译成一句可操作的中文说明。
+        /// 例如 Windows 的「请求的名称有效，但是找不到请求的类型的数据」= WSA NO_DATA(11004)，
+        /// 含义是域名存在但没有 A 记录，属于解析问题而非代理故障。
+        /// </summary>
+        private static string DescribeCauseHint(Exception ex)
+        {
+            for (var current = ex; current != null; current = current.InnerException)
+            {
+                if (current is SocketException socket && socket.SocketErrorCode == SocketError.NoData)
+                    return "（目标域名没有 A 记录，DNS 返回 NO_DATA）";
+            }
+
+            return string.Empty;
         }
 
         /// <summary>把异常链拼成一行，代理层的包装异常往往只有 InnerException 里才有真实原因。</summary>
-        private static string DescribeException(Exception ex)        {
+        private static string DescribeException(Exception ex)
+        {
             var text = ex.Message;
             for (var inner = ex.InnerException; inner != null; inner = inner.InnerException)
             {

@@ -8,9 +8,9 @@ using GHA.Gui;
 namespace GHA.UI.ViewModels
 {
     /// <summary>
-    /// 「流量统计」视图模型。每秒从核心层 TrafficStatistics 取一次快照，
-    /// 连接数/隧道数为 socket 级统计（免解密模式同样有效），
-    /// 请求数与上下行字节只有在启用 HTTPS 解密后才可见。
+    /// 「流量统计」视图模型。每秒从核心层 TrafficStatistics 取一次快照：
+    /// 连接数、隧道数与上/下行字节来自连接层统计（免解密模式同样有效），
+    /// 请求数与响应数只在明文 HTTP 或已解密 HTTPS 的会话上可数。
     /// </summary>
     public class AccelerateTrafficViewModel : INotifyPropertyChanged
     {
@@ -99,10 +99,10 @@ namespace GHA.UI.ViewModels
 
         public string StatusText => IsRunning ? "加速运行中，数据每秒刷新" : "加速未启动，统计为 0";
 
-        /// <summary>未解密时的口径说明，避免把 0 字节误读为没有流量。</summary>
+        /// <summary>流量口径说明，避免把「请求数为 0」误读为没有流量。</summary>
         public string BytesHint => AcceleratorHost.Options.DecryptHttps
-            ? "已启用 HTTPS 解密，字节数含明文 HTTP 与解密后的 HTTPS 载荷（按报文长度统计，分块传输不计入）。"
-            : "当前为免解密模式：连接数、隧道数与请求数来自连接层，对 HTTPS 同样有效；HTTPS 载荷端到端加密无法拆包，字节数只统计长度已知的明文报文。";
+            ? "已启用 HTTPS 解密：上/下行字节按报文统计，请求数与响应数含解密后的 HTTPS 会话。"
+            : "当前为免解密模式：连接数、隧道数与上/下行字节来自 CONNECT 隧道层的原始收发，对 HTTPS 同样有效（含 TLS 开销）；请求数只能统计明文 HTTP，因此纯 HTTPS 访问时可能为 0。";
 
         public bool HasHosts => TopHosts.Count > 0;
 

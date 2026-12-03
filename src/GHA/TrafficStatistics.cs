@@ -8,9 +8,8 @@ namespace GHA
 {
     /// <summary>
     /// 运行期流量统计。所有计数在代理工作线程上累加，界面按需读取快照。
-    /// 说明：连接数来自代理服务器的 socket 级计数，隧道模式下同样有效；
-    /// 请求/响应与字节数只有在解密 HTTPS 后才可见（明文 HTTP 亦可），
-    /// 隧道透传的加密载荷无法拆包统计，这一点在界面文案中如实标注。
+    /// 口径：连接数是 socket 级；上/下行字节由 CONNECT 隧道层的原始收发统计，免解密模式同样有效
+    /// （因此含 TLS 记录开销）；请求/响应数只在明文 HTTP 或已解密 HTTPS 的会话上可数。
     /// </summary>
     public sealed class TrafficStatistics
     {
