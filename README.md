@@ -199,9 +199,34 @@ GUI 自检参数：
 
 切换方式：`appsettings.json` 的 `"decryptHttps"` 改为 `true`，或界面「加速设置」中的「解密 HTTPS（需安装根证书）」。
 
+### ClientHello 分片（实验开关，默认关闭）
+
+规则字段 `fragmentClientHello: true`（配合 `appsettings.json` 的 `fragmentClientHelloDelayMs`，默认 20 ms）时，
+代理在 CONNECT 之后把首条 TLS record 从 **SNI 主机名中点**切成两段、分两次写出，中间留 20 ms。
+
+- 只改 TCP 分段，**不改任何字节**：端到端加密、证书校验都不受影响，也不需要根证书。
+- 目的仅是扰乱「只看首包、不做 TCP 重组」的 DPI；解析不出 SNI（非 TLS 流量、ECH、畸形记录）时自动退回单次写出。
+- 代码位置：`Titanium.Web.Proxy/Helpers/TlsClientHello.cs`（定位切点）、`ExplicitClientHandler`（写出两次）、
+  `GHA/AcceleratorService`（按规则下发 `ClientHelloSplitDelayMs`）。
+
+**实测结论（2026-12-03，本机网络）：对 `Github Raw` / `Github Gist` 无效，故两条规则默认置 `false`。**
+
+| 探针 | 结果 | 说明 |
+| --- | --- | --- |
+| 同 IP（185.199.108.133）换 SNI → example.com | TLS 握手成功（curl exit 60，证书不匹配） | 该 IP 本身可达 |
+| 同 IP 用真实 SNI → raw.githubusercontent.com | 0.09 s 被重置（exit 35） | 阻断是 **SNI 字符串级** |
+| 对照：未分片 | 6 次采样 **0/6** 成功，0.14 s 被重置（exit 35） | 与分片无差别 |
+| 分片（SNI 中点，20 ms） | 6 次采样 **0/6** 成功，0.17 s 被重置（exit 35） | 比未分片慢 20–30 ms，仍失败 |
+| 强分片（首段只留 5 字节记录头） | 0.32 s 仍被重置 | **DPI 会重组 TCP**，切点无关 |
+| `nslookup gist.github.com 223.5.5.5` | `46.82.174.68` / `2001::1` | 真实为 140.82.112.x，属 **DNS 投毒** |
+
+结论：SNI 分片只能骗过不重组的实现；本机网络的 DPI 会重组，因此 raw 需要「让 SNI 不出现」（解密后改写/擦除 SNI，或换可用镜像），
+gist 需要「拿到真实 IP」（加密 DNS 或固定 IP）。这两条分别对应解密模式与 DNS 方案，不属于本开关的能力范围。
+
 ## 九、验证结果
 
 - `dotnet build GHA.sln -c Release`：**0 错误**（警告全部来自 FluentAvalonia / Titanium 源码与 RID 提示）。
+- ClientHello 分片：`Github 网站` 开启分片后仍 `200`（0.92 s），分段不影响正常握手；`Github Raw` / `Gist` 的负结果与判定依据见第八节表格。
 - 发布产物：`GHA.exe` 约 46 MB，与 `appsettings.json`、`groups.json`、`rules.json` 并列，无 `scripts/`。
 - 实机截图（`--tab` + `--autostart` + `--probe`）：
   - 加速服务（未启动）：`已启用 9 / 15 条，共 7 个分组`，左侧 Origin / Uplay / 公共 CDN / 国外验证平台 / Github / Roblox / Mod.io，右侧随选中分组切换。

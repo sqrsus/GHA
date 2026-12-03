@@ -32,6 +32,13 @@ namespace Titanium.Web.Proxy.EventArguments
         public bool DenyConnect { get; set; }
 
         /// <summary>
+        ///     Split the client TLS ClientHello into two TCP segments, pausing this many
+        ///     milliseconds between them. 0 (default) relays the tunnel untouched.
+        ///     Only meaningful when <see cref="DecryptSsl" /> is false.
+        /// </summary>
+        public int ClientHelloSplitDelayMs { get; set; }
+
+        /// <summary>
         ///     Is this a connect request to secure HTTP server? Or is it to some other protocol.
         /// </summary>
         public bool IsHttpsConnect

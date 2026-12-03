@@ -290,7 +290,20 @@ namespace Titanium.Web.Proxy
                                             throw new Exception("Internal error.");
                                         }
 
-                                        await connection.Stream.WriteAsync(data, 0, available, true, cancellationToken);
+                                        // 命中分片开关时，把这段 ClientHello 拆成两个 TCP 段发出：
+                                        // 断点落在 SNI 主机名中间，只改分段、不改字节，端到端加密不受影响。
+                                        var splitDelay = connectArgs.ClientHelloSplitDelayMs;
+                                        var split = splitDelay > 0 ? TlsClientHello.FindSniSplitPoint(data, available) : -1;
+                                        if (split > 0 && split < available)
+                                        {
+                                            await connection.Stream.WriteAsync(data, 0, split, true, cancellationToken);
+                                            await Task.Delay(splitDelay, cancellationToken);
+                                            await connection.Stream.WriteAsync(data, split, available - split, true, cancellationToken);
+                                        }
+                                        else
+                                        {
+                                            await connection.Stream.WriteAsync(data, 0, available, true, cancellationToken);
+                                        }
                                     }
                                     finally
                                     {

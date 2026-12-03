@@ -36,6 +36,9 @@ namespace GHA
         private bool _disposed;
         private bool _stopped;
 
+        // 已提示过分片的规则名：分片是按会话生效的，每条连接都打日志会刷屏，只提示一次。
+        private readonly HashSet<string> _fragmentLogged = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
         // 代理内部异常日志的合并状态：同一类错误在短时间内会按连接刷屏，合并后只保留计数。
         private readonly object _errorLogSync = new object();
         private string _lastErrorText = string.Empty;
@@ -483,6 +486,14 @@ namespace GHA
                 {
                     if (!RuleMatcher.MatchesUrl(e.HttpClient.Request.Url, host)) continue;
 
+                    // 免解密下唯一能对抗「SNI 字符串检测」的手段：只重排 TCP 分段，不动字节。
+                    // 解密模式不适用——那时由本地 TLS 栈重新发起握手，分段不会到达 DPI。
+                    if (!_options.DecryptHttps && rule.FragmentClientHello && _options.FragmentClientHelloDelayMs > 0)
+                    {
+                        e.ClientHelloSplitDelayMs = _options.FragmentClientHelloDelayMs;
+                        LogFragmentOnce(rule);
+                    }
+
                     // 上游端点替换在隧道层即可完成，不需要解密：TCP 连到解析出的 IP/镜像，
                     // TLS 握手仍由浏览器与对端完成（SNI 保持原域名）。
                     if (string.Equals(rule.ProxyType, "Local", StringComparison.OrdinalIgnoreCase) ||
@@ -504,6 +515,17 @@ namespace GHA
                     return;
                 }
             }
+        }
+
+        /// <summary>每条规则只提示一次分片已生效，避免按连接刷屏。</summary>
+        private void LogFragmentOnce(AccelerationRule rule)
+        {
+            lock (_fragmentLogged)
+            {
+                if (!_fragmentLogged.Add(rule.Name)) return;
+            }
+
+            Logger.Info($"规则 {rule.Name} 已启用 ClientHello 分片（两段间隔 {_options.FragmentClientHelloDelayMs} ms，仅隧道模式）。");
         }
 
         /// <summary>
