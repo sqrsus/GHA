@@ -5,8 +5,12 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Security.Cryptography.X509Certificates;
+using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
+using Org.BouncyCastle.Crypto;
+using Org.BouncyCastle.Pkcs;
+using Org.BouncyCastle.Security;
 using Titanium.Web.Proxy.Helpers;
 using Titanium.Web.Proxy.Network.Certificate;
 using Titanium.Web.Proxy.Shared;
@@ -399,8 +403,10 @@ namespace Titanium.Web.Proxy.Network
                 CreateRootCertificate();
             }
 
-            var certificate = certEngine.MakeCertificate(certificateName, isRootCertificate ? null : RootCertificate);
+            // 把根证书私钥预先交给 BouncyCastle，避免它在内部去导出 CNG 私钥（见下方注释）。
+            if (!isRootCertificate) attachIssuerPrivateKey(certEngine);
 
+            var certificate = certEngine.MakeCertificate(certificateName, isRootCertificate ? null : RootCertificate);
             if (CertificateEngine == CertificateEngine.DefaultWindows)
             {
                 Task.Run(() => uninstallCertificate(StoreName.My, StoreLocation.CurrentUser, certificate));
@@ -411,6 +417,102 @@ namespace Titanium.Web.Proxy.Network
 
         private static ConcurrentDictionary<string, object> saveCertificateLocks
             = new ConcurrentDictionary<string, object>();
+
+        /// <summary>根证书私钥（BouncyCastle 形式），首次创建伪造证书时解析并缓存。</summary>
+        private AsymmetricKeyParameter? issuerPrivateKey;
+
+        /// <summary>
+        ///     把根证书私钥交给 BouncyCastle 证书生成器。
+        ///
+        ///     不能沿用库内原来的 <c>signingCertificate.PrivateKey</c>：Windows 上 PFX 导入的私钥是
+        ///     CNG 键，能否导出由导入策略决定。实测在 .NET 8 + 本机策略下
+        ///     <c>RSACng.ExportParameters(true)</c> 直接抛 CryptographicException「不支持请求的操作」，
+        ///     结果是所有伪造证书都创建失败（CreateCertificate 捕获后返回 null），
+        ///     SslStream 拿到空证书，HTTPS 解密全线握手失败，日志只剩
+        ///     「Couldn't authenticate host ... with certificate ''」以及「The server mode SSL must use
+        ///     a certificate with the associated private key」。这个故障只在重建过根证书的环境出现，
+        ///     表现成「加速开了但所有网站打不开」，很难与 DNS 问题区分。
+        ///
+        ///     这里改为用 BouncyCastle 直接解析 PKCS#12 字节取私钥，完全不经过 CNG 导出，
+        ///     在受限策略下同样可用；只有前两条路径都拿不到时才回退到旧的导出方式。
+        /// </summary>
+        private void attachIssuerPrivateKey(ICertificateMaker maker)
+        {
+            var key = ensureIssuerPrivateKey();
+            if (key == null) return;
+
+            if (maker is BCCertificateMaker bc) bc.IssuerPrivateKey = key;
+            else if (maker is BCCertificateMakerFast bcFast) bcFast.IssuerPrivateKey = key;
+        }
+
+        private AsymmetricKeyParameter? ensureIssuerPrivateKey()
+        {
+            if (issuerPrivateKey != null) return issuerPrivateKey;
+
+            try
+            {
+                if (!string.IsNullOrEmpty(PfxFilePath) && File.Exists(PfxFilePath))
+                {
+                    issuerPrivateKey = readPrivateKeyFromPkcs12(File.ReadAllBytes(PfxFilePath), PfxPassword);
+                }
+            }
+            catch (Exception e)
+            {
+                ExceptionFunc(new Exception("Failed to read root private key from pfx file.", e));
+            }
+
+            if (issuerPrivateKey == null && RootCertificate != null)
+            {
+                // 根证书刚创建、pfx 还没落盘时，直接从内存导出一次 PKCS#12 再解析。
+                try
+                {
+                    issuerPrivateKey = readPrivateKeyFromPkcs12(
+                        RootCertificate.Export(X509ContentType.Pkcs12, PfxPassword), PfxPassword);
+                }
+                catch (Exception e)
+                {
+                    ExceptionFunc(new Exception("Failed to read root private key from memory.", e));
+                }
+            }
+
+            if (issuerPrivateKey == null && RootCertificate != null)
+            {
+                try
+                {
+                    using var rsa = RootCertificate.GetRSAPrivateKey();
+                    if (rsa != null)
+                        issuerPrivateKey = DotNetUtilities.GetRsaKeyPair(rsa.ExportParameters(true)).Private;
+                }
+                catch (Exception e)
+                {
+                    ExceptionFunc(new Exception("Failed to export root private key.", e));
+                }
+            }
+
+            return issuerPrivateKey;
+        }
+
+        private static AsymmetricKeyParameter? readPrivateKeyFromPkcs12(byte[] data, string password)
+        {
+            if (data == null || data.Length == 0) return null;
+
+            using var input = new MemoryStream(data);
+            var store = new Pkcs12Store(input, (password ?? string.Empty).ToCharArray());
+
+            foreach (var alias in store.Aliases)
+            {
+                // Portable.BouncyCastle 1.9 的 Aliases 是非泛型集合，元素是 object。
+                var name = alias as string ?? alias?.ToString();
+                if (string.IsNullOrEmpty(name)) continue;
+
+                if (store.IsKeyEntry(name))
+                {
+                    return store.GetKey(name).Key;
+                }
+            }
+
+            return null;
+        }
 
         /// <summary>
         ///     Create an SSL certificate

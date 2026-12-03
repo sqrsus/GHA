@@ -36,6 +36,12 @@ namespace Titanium.Web.Proxy.Network.Certificate
 
         private readonly ExceptionHandler exceptionFunc;
 
+        /// <summary>
+        ///     签发证书的根证书私钥。由 CertificateManager 提前解析并注入，
+        ///     因为在部分 Windows 环境下无法从 X509Certificate2 导出 CNG 私钥。
+        /// </summary>
+        internal AsymmetricKeyParameter? IssuerPrivateKey { get; set; }
+
         internal BCCertificateMaker(ExceptionHandler exceptionFunc, int certificateValidDays)
         {
             this.certificateValidDays = certificateValidDays;
@@ -156,8 +162,11 @@ namespace Titanium.Web.Proxy.Network.Certificate
                 {
                     x509Certificate.FriendlyName = ProxyConstants.CNRemoverRegex.Replace(subjectName, string.Empty);
                 }
-                catch (PlatformNotSupportedException)
+                catch (Exception)
                 {
+                    // 除 Unix 的 PlatformNotSupportedException 外，限制性环境还可能抛出
+                    // CryptographicException（如「不支持请求的操作」）。友好名只是展示用，
+                    // 任何异常都不该让整张证书生成失败。
                     doNotSetFriendlyName = true;
                 }
             }
@@ -214,9 +223,33 @@ namespace Titanium.Web.Proxy.Network.Certificate
                 return generateCertificate(null, subjectName, subjectName, validFrom, validTo);
             }
 
-            var kp = DotNetUtilities.GetKeyPair(signingCertificate.PrivateKey);
+            var issuerKey = IssuerPrivateKey ?? exportIssuerKey(signingCertificate);
             return generateCertificate(hostName, subjectName, signingCertificate.Subject, validFrom, validTo,
-                issuerPrivateKey: kp.Private);
+                issuerPrivateKey: issuerKey);
+        }
+
+        /// <summary>
+        ///     兜底路径：没有注入私钥时，尝试自行导出。
+        ///     优先 <see cref="X509Certificate2.GetRSAPrivateKey" />（CNG 键），
+        ///     最后才用旧的 <c>PrivateKey</c> 属性。两条路径都可能因导出策略失败，
+        ///     因此调用方应当通过 <see cref="IssuerPrivateKey" /> 传入 PKCS#12 中解析出的私钥。
+        /// </summary>
+        private static AsymmetricKeyParameter exportIssuerKey(X509Certificate2 signingCertificate)
+        {
+            try
+            {
+                using var rsa = signingCertificate.GetRSAPrivateKey();
+                if (rsa != null)
+                {
+                    return DotNetUtilities.GetRsaKeyPair(rsa.ExportParameters(true)).Private;
+                }
+            }
+            catch (Exception)
+            {
+                // 导出被策略禁止时继续尝试下一条路径
+            }
+
+            return DotNetUtilities.GetKeyPair(signingCertificate.PrivateKey).Private;
         }
 
         /// <summary>

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -8,6 +9,7 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 using Titanium.Web.Proxy;
 using Titanium.Web.Proxy.EventArguments;
@@ -109,6 +111,12 @@ namespace GHA
                 _proxy.ExceptionFunc = LogProxyException;
                 _proxy.EnableHttp2 = true;
                 _proxy.EnableConnectionPool = true;
+
+                // 解密会话里，Titanium 会在完成客户端握手前先向上游建立连接（HTTP/2 探测 + 预取）。
+                // 默认 20 秒的建连超时一旦撞上被污染/失效的 IP，客户端握手就会被挂住二十秒，
+                // 浏览器先行放弃，日志里刷出成片的 "Couldn't authenticate host ... Stream is already closed"。
+                // 收到 10 秒：跨境站点正常建连远小于此值，异常地址也能尽快失败。
+                _proxy.ConnectTimeOutSeconds = 10;
                 _proxy.CheckCertificateRevocation = X509RevocationMode.NoCheck;
 
                 _proxy.BeforeRequest += OnRequest;
@@ -462,7 +470,7 @@ namespace GHA
                     e.ClientRemoteEndPoint != null &&
                     IPAddress.IsLoopback(e.ClientRemoteEndPoint.Address))
                 {
-                    var ip = await ResolveFirstAsync(request.Host);
+                    var ip = await ResolveUsableAsync(request.Host, 443);
                     if (ip == null) e.TerminateSession();
                     else e.HttpClient.UpStreamEndPoint = new IPEndPoint(ip, e.ClientRemoteEndPoint.Port);
                 }
@@ -493,7 +501,7 @@ namespace GHA
             if (e.HttpClient.UpStreamEndPoint == null)
             {
                 var address = ResolveTargetAddress(rule, request.Host);
-                var ip = await ResolveFirstAsync(address);
+                var ip = await ResolveUsableAsync(address, rule.Port);
                 if (ip == null || IPAddress.IsLoopback(ip) || ip.Equals(IPAddress.Any))
                 {
                     Logger.Warn($"跳过规则 {rule.Name}：目标 {address} 解析为不可用地址。");
@@ -512,8 +520,15 @@ namespace GHA
                         extensions["server_name"] = new SslExtension(sni.Value, sni.Name, rule.ServerName, sni.Position);
                     }
                 }
-                else
+                else if (UsesMirror(rule))
                 {
+                    // 只有「指向第三方镜像」的规则才需要抹掉 SNI：镜像并没有该域名的证书，
+                    // 原版靠"不校验上游证书 + 不带 SNI 落到默认站点"换取可用。
+                    //
+                    // 直连规则（ForwardDomainName / ForwardDomainIP 为空）绝不能删 SNI：
+                    // 此时上游就是原站本身，SNI 是它定位虚拟主机与证书的唯一依据。
+                    // 实测删掉后 github.com 的上游握手会被 CDN 直接断开，
+                    // 日志表现为 "Stream is already closed" 且页面打不开。
                     extensions.Remove("server_name");
                 }
             }
@@ -664,7 +679,7 @@ namespace GHA
                 if (IsDirectUpstreamRule(rule))
                 {
                     var address = ResolveTargetAddress(rule, e.HttpClient.Request.Host);
-                    var ip = await ResolveFirstAsync(address);
+                    var ip = await ResolveUsableAsync(address, rule.Port);
                     if (ip != null && !IPAddress.IsLoopback(ip) && !ip.Equals(IPAddress.Any))
                         e.HttpClient.UpStreamEndPoint = new IPEndPoint(ip, rule.Port);
                 }
@@ -680,7 +695,7 @@ namespace GHA
             if (IsDirectUpstreamRule(rule))
             {
                 var address = ResolveTargetAddress(rule, e.HttpClient.Request.Host);
-                var ip = await ResolveFirstAsync(address);
+                var ip = await ResolveUsableAsync(address, rule.Port);
                 if (ip != null && !IPAddress.IsLoopback(ip) && !ip.Equals(IPAddress.Any))
                     e.HttpClient.UpStreamEndPoint = new IPEndPoint(ip, rule.Port);
             }
@@ -710,41 +725,104 @@ namespace GHA
         }
 
         /// <summary>
-        /// 解析转发目标地址，语义与原版 <c>GetReverseProxyIp</c> 一致：
+        /// 解析转发目标地址，并在多个候选里挑一个真正能连上的。
         ///
-        ///   1. 目标本身就是 IP 字面量且不强制按域名解析 → 直接使用，不查 DNS；
-        ///   2. 配置了自定义 DNS（对应原版 ProxyDNS）→ 只用该 DNS；
-        ///   3. 非 Windows 且处于 hosts 模式 → 用阿里 DNS，避免 hosts 把域名指回本机形成环路；
-        ///   4. 其余情况（Windows 或系统代理模式）→ 用系统 DNS。
+        /// 之前（照抄原版）只取「第一个 A 记录」，不做任何校验。实测在本机网络下这套逻辑会稳定踩坑：
+        ///   · github.com —— 系统 DNS 给出 20.247.166.64 / 57.155.223.240 这类不可达地址，
+        ///     公共 DNS 给出 20.205.243.166（可达）；
+        ///   · gist.github.com —— 恰好相反，阿里返回 8.7.198.45、腾讯返回 159.24.3.173 都不可达，
+        ///     而系统 DNS 顺着 CNAME 给出可用的 20.205.243.166。
+        /// 也就是说「哪个 DNS 更准」不是固定属性，不能靠优先级拍死，必须按实际连通性选。
         ///
-        /// 每一级都直接取第一个 A 记录，不做多候选探活、不做缓存——这是原版的行为，
-        /// 也是「命令行可达 / 页面打不开」类问题在两侧表现一致的来源。
+        /// 做法：configured → 公共 → 系统 全部结果去重后并发 TCP 探活，取第一个连通的；
+        /// 全部失败时仍返回第一个候选（交给上游报错，日志里能看到具体 IP）。
+        /// 结果按 host+port 缓存，成功 5 分钟、失败 20 秒，避免每条连接都做 DNS 与探活。
         /// </summary>
-        private async Task<IPAddress?> ResolveFirstAsync(string address)
+        private async Task<IPAddress?> ResolveUsableAsync(string address, int port)
         {
             if (string.IsNullOrWhiteSpace(address)) return null;
 
-            var configured = ConfiguredDns();
+            var key = address + "|" + port;
+            if (_resolveCache.TryGetValue(key, out var cached) && cached.ExpireAt > DateTime.UtcNow)
+                return cached.Address;
 
-            if (configured == null && IPAddress.TryParse(address, out var literal))
+            var result = await resolveUncachedAsync(address, port);
+
+            _resolveCache[key] = new ResolvedTarget
+            {
+                Address = result,
+                ExpireAt = DateTime.UtcNow.Add(result == null
+                    ? TimeSpan.FromSeconds(20)
+                    : TimeSpan.FromMinutes(5))
+            };
+
+            return result;
+        }
+
+        private async Task<IPAddress?> resolveUncachedAsync(string address, int port)
+        {
+            if (ConfiguredDns() == null && IPAddress.TryParse(address, out var literal))
                 return literal;
 
-            IPAddress[]? servers;
-            if (configured != null)
+            var candidates = await collectCandidatesAsync(address);
+            if (candidates.Length == 0) return null;
+            if (candidates.Length == 1) return candidates[0];
+
+            var probes = candidates.Select(ip => probeAsync(ip, port)).ToList();
+            while (probes.Count > 0)
             {
-                servers = configured;
-            }
-            else if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows) && _options.IsHostsMode)
-            {
-                servers = DnsResolver.AliDns;
-            }
-            else
-            {
-                servers = null;
+                var finished = await Task.WhenAny(probes);
+                probes.Remove(finished);
+
+                var ip = await finished;
+                if (ip != null) return ip;
             }
 
-            var list = await _dns.ResolveAsync(address, servers, _options.Ipv6);
-            return list?.FirstOrDefault();
+            // 全部不可达：仍返回第一个，让后续错误信息带上真实 IP，便于判断是不是 DNS 污染。
+            return candidates[0];
+        }
+
+        private async Task<IPAddress[]> collectCandidatesAsync(string address)
+        {
+            var list = await DnsResolver.CollectCandidatesAsync(address, ConfiguredDns(),
+                _options.PreferPublicDns, _options.Ipv6, _dns);
+
+            return list.Where(ip => ip != null
+                                    && !IPAddress.IsLoopback(ip)
+                                    && !ip.Equals(IPAddress.Any)
+                                    && !ip.Equals(IPAddress.IPv6Any)
+                                    && !ip.IsIPv6LinkLocal)
+                       .ToArray();
+        }
+
+        /// <summary>探活单个候选地址。只做 TCP 建连，不发送任何应用层数据。</summary>
+        private static async Task<IPAddress?> probeAsync(IPAddress ip, int port)
+        {
+            try
+            {
+                using var client = new TcpClient(ip.AddressFamily);
+                using var cts = new CancellationTokenSource(ProbeTimeoutMs);
+                await client.ConnectAsync(ip, port, cts.Token);
+                return ip;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        /// <summary>单次探活超时。跨境地址正常建连远小于此值，超时即判定不可用。</summary>
+        private const int ProbeTimeoutMs = 1500;
+
+        /// <summary>解析结果缓存；失败结果只缓存 20 秒，便于网络恢复后尽快重试。</summary>
+        private readonly ConcurrentDictionary<string, ResolvedTarget> _resolveCache =
+            new ConcurrentDictionary<string, ResolvedTarget>(StringComparer.OrdinalIgnoreCase);
+
+        private sealed class ResolvedTarget
+        {
+            public IPAddress? Address { get; set; }
+
+            public DateTime ExpireAt { get; set; }
         }
 
         /// <summary>
@@ -776,7 +854,41 @@ namespace GHA
             if (merged > 0)
                 Logger.Warn($"上一类代理异常在 {ErrorMergeWindow.TotalSeconds:0} 秒内重复出现 {merged} 次，已合并显示。");
 
-            Logger.Error(text);
+            // 客户端在握手前放弃连接不是本程序的故障（浏览器预连接、页面被取消、
+            // 扩展主动断开都会这样），标成 ERROR 会让人误以为加速坏了，降为 WARN。
+            if (IsClientAbort(ex)) Logger.Warn(text);
+            else Logger.Error(text);
+
+            // 一行式描述不足以定位「不支持请求的操作」这类没有内层异常的框架错误，
+            // 需要调用栈才能看出是哪一步抛的。默认关闭（避免日志膨胀），
+            // 排查时设置环境变量 GHA_LOG_STACK=1 即把完整 ToString() 追加到日志文件。
+            if (LogFullStack) Logger.Error(ex.ToString());
+        }
+
+        /// <summary>是否输出完整调用栈（环境变量 GHA_LOG_STACK=1 时开启）。</summary>
+        private static readonly bool LogFullStack =
+            string.Equals(Environment.GetEnvironmentVariable("GHA_LOG_STACK"), "1", StringComparison.Ordinal);
+
+        /// <summary>
+        /// 本次异常是否只是「客户端在 TLS 握手完成前断开」。
+        ///
+        /// Titanium 在伪造证书握手失败时统一抛
+        /// <c>Couldn't authenticate host 'x' with certificate 'y'</c>，
+        /// 但内层原因可能完全不同：最典型的是内层 <c>Stream is already closed</c>，
+        /// 即客户端（浏览器）在服务端开始握手时已经关掉这条连接——Chrome 会为每个域名
+        /// 预开多条连接、页面一取消就整批断开，这是正常现象而非加速故障。
+        /// </summary>
+        private static bool IsClientAbort(Exception ex)
+        {
+            for (var current = ex; current != null; current = current.InnerException)
+            {
+                var message = current.Message;
+                if (!string.IsNullOrEmpty(message) &&
+                    message.IndexOf("Couldn't authenticate host", StringComparison.OrdinalIgnoreCase) >= 0)
+                    return true;
+            }
+
+            return false;
         }
 
         /// <summary>把尚未汇报的合并计数补一条 WARN，避免「被合并的错误」在日志里彻底消失。</summary>
@@ -819,6 +931,21 @@ namespace GHA
         /// </summary>
         private static string DescribeCauseHint(Exception ex)
         {
+            if (IsClientAbort(ex))
+                return "（客户端在 TLS 握手完成前断开：浏览器预连接、页面取消或证书校验被拒，可忽略）";
+
+            var chain = DescribeException(ex);
+
+            if (chain.IndexOf("Could not establish connection to", StringComparison.OrdinalIgnoreCase) >= 0)
+                return "（上游地址不可达：多为 DNS 返回了污染或已失效的 IP，也可能是该地址被阻断）";
+
+            if (chain.IndexOf("Stream is already closed", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                chain.IndexOf("Connection was aborted", StringComparison.OrdinalIgnoreCase) >= 0)
+                return "（上游在握手阶段断开：该域名多被 SNI 阻断，属目标不可达，不是本机故障）";
+
+            if (chain.IndexOf("Couldn't create a certificate", StringComparison.OrdinalIgnoreCase) >= 0)
+                return "（伪造证书生成失败：请删除程序目录下的 certs 文件夹后重启，以重建根证书）";
+
             for (var current = ex; current != null; current = current.InnerException)
             {
                 if (current is SocketException socket && socket.SocketErrorCode == SocketError.NoData)

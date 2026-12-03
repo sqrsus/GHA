@@ -47,9 +47,26 @@ namespace GHA
             }
             catch (Exception ex)
             {
-                Logger.Debug($"DNS resolve failed for {host}: {ex.Message}");
+                // 解析失败必须可见：此前用 Debug 输出，Release 构建下完全静默，
+                // 结果是「公共 DNS 查询失败 → 静默回落到系统 DNS → 拿到被污染的地址」，
+                // 排查时只能看到上游连不上，看不到真正的原因。
+                WarnOnce(host, servers, ex.Message);
                 return null;
             }
+        }
+
+        private static readonly HashSet<string> Warned = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        private static void WarnOnce(string host, IPAddress[]? servers, string message)
+        {
+            var key = host + "|" + (servers == null ? "system" : string.Join(",", servers.Select(s => s.ToString())));
+            lock (Warned)
+            {
+                if (!Warned.Add(key)) return;
+            }
+
+            var target = servers == null ? "系统 DNS" : string.Join(",", servers.Select(s => s.ToString()));
+            Logger.Warn($"DNS 解析失败（{host} @ {target}）：{message}");
         }
 
         /// <summary>
@@ -60,11 +77,13 @@ namespace GHA
         /// 系统 DNS 的地址反而可用的情形。因此把候选全部交给调用方探活选优。
         /// </summary>
         public static async Task<IPAddress[]> CollectCandidatesAsync(
-            string host, IPAddress[]? configured, bool preferPublicDns, bool ipv6)
+            string host, IPAddress[]? configured, bool preferPublicDns, bool ipv6,
+            DnsResolver? resolver = null)
         {
             if (string.IsNullOrWhiteSpace(host)) return Array.Empty<IPAddress>();
 
-            var resolver = new DnsResolver();
+            // 复用调用方的实例，才能命中 LookupClient 内部的应答缓存；不传则临时新建。
+            var lookup = resolver ?? new DnsResolver();
             var result = new List<IPAddress>();
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
@@ -81,19 +100,19 @@ namespace GHA
 
             if (configured != null && configured.Length > 0)
             {
-                Merge(await resolver.ResolveAsync(host, configured, ipv6));
+                Merge(await lookup.ResolveAsync(host, configured, ipv6));
             }
 
             if (preferPublicDns)
             {
                 foreach (var group in PublicDnsGroups)
                 {
-                    Merge(await resolver.ResolveAsync(host, group, ipv6));
+                    Merge(await lookup.ResolveAsync(host, group, ipv6));
                 }
             }
 
             // 系统 DNS 也并入候选：即使它曾返回不可用地址，也可能给出公共 DNS 没有的可用地址。
-            Merge(await resolver.ResolveAsync(host, null, ipv6));
+            Merge(await lookup.ResolveAsync(host, null, ipv6));
 
             return result.ToArray();
         }
@@ -105,7 +124,14 @@ namespace GHA
             IDnsQueryResponse response;
             if (servers != null && servers.Length > 0)
             {
-                response = await _client.QueryAsync(question, new DnsQueryAndServerOptions(servers));
+                // 公共 DNS 必须限制等待时间：部分网络会丢弃发往 223.5.5.5 / 119.29.29.29 的 UDP 53，
+                // 用默认的「5 秒 × 2 次重试 × 2 台服务器」会把每个新域名的首次解析拖到 20 秒。
+                var options = new DnsQueryAndServerOptions(servers)
+                {
+                    Timeout = TimeSpan.FromMilliseconds(2500),
+                    Retries = 1
+                };
+                response = await _client.QueryAsync(question, options);
             }
             else
             {

@@ -38,6 +38,12 @@ namespace Titanium.Web.Proxy.Network.Certificate
 
         public AsymmetricCipherKeyPair KeyPair { get; set; }
 
+        /// <summary>
+        ///     签发证书的根证书私钥。由 CertificateManager 提前解析并注入，
+        ///     因为在部分 Windows 环境下无法从 X509Certificate2 导出 CNG 私钥。
+        /// </summary>
+        internal AsymmetricKeyParameter? IssuerPrivateKey { get; set; }
+
         internal BCCertificateMakerFast(ExceptionHandler exceptionFunc, int certificateValidDays)
         {
             this.certificateValidDays = certificateValidDays;
@@ -154,8 +160,9 @@ namespace Titanium.Web.Proxy.Network.Certificate
                 {
                     x509Certificate.FriendlyName = ProxyConstants.CNRemoverRegex.Replace(subjectName, string.Empty);
                 }
-                catch (PlatformNotSupportedException)
+                catch (Exception)
                 {
+                    // 友好名只是展示用；受限环境可能抛 CryptographicException，不能因此让证书生成失败。
                     doNotSetFriendlyName = true;
                 }
             }
@@ -223,9 +230,28 @@ namespace Titanium.Web.Proxy.Network.Certificate
                 return generateCertificate(null, subjectName, subjectName, validFrom, validTo, KeyPair);
             }
 
-            var kp = DotNetUtilities.GetKeyPair(signingCertificate.PrivateKey);
+            var kp = IssuerPrivateKey ?? exportIssuerKey(signingCertificate);
             return generateCertificate(hostName, subjectName, signingCertificate.Subject, validFrom, validTo, KeyPair,
-                issuerPrivateKey: kp.Private);
+                issuerPrivateKey: kp);
+        }
+
+        /// <summary>兜底路径：没有注入私钥时自行导出（可能因 CNG 导出策略失败）。</summary>
+        private static AsymmetricKeyParameter exportIssuerKey(X509Certificate2 signingCertificate)
+        {
+            try
+            {
+                using var rsa = signingCertificate.GetRSAPrivateKey();
+                if (rsa != null)
+                {
+                    return DotNetUtilities.GetRsaKeyPair(rsa.ExportParameters(true)).Private;
+                }
+            }
+            catch (Exception)
+            {
+                // 导出被策略禁止时继续尝试下一条路径
+            }
+
+            return DotNetUtilities.GetKeyPair(signingCertificate.PrivateKey).Private;
         }
 
         /// <summary>

@@ -189,6 +189,17 @@ namespace Titanium.Web.Proxy
                             certificate = endPoint.GenericCertificate ??
                                               await CertificateManager.CreateServerCertificate(certName);
 
+                            if (certificate == null)
+                            {
+                                // 伪造证书创建失败（根证书私钥读不出来、证书缓存损坏等）。
+                                // 继续往下把 null 丢给 SslStream 只会得到
+                                // "The server mode SSL must use a certificate with the associated private key."
+                                // ——一个完全看不出病因的报错，所以在这里就明确指出来。
+                                throw new ProxyConnectException(
+                                    $"Couldn't create a certificate for host '{connectHostname}'.",
+                                    new InvalidOperationException("CertificateManager returned null."), connectArgs);
+                            }
+
                             // Successfully managed to authenticate the client using the fake certificate
                             var options = new SslServerAuthenticationOptions();
                             if (EnableHttp2 && http2Supported)
