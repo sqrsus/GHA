@@ -20,7 +20,7 @@ using Titanium.Web.Proxy.StreamExtended.Models;
 namespace SteamTools.Accelerator
 {
     /// <summary>
-    /// 网络加速核心。由 SteamTools v2.6.7 的 HttpProxyServiceImpl 剥离 UI、云服务与 DI 后独立化：
+    /// 网络加速核心。从上游代理服务实现中剥离 UI、云服务与 DI 后独立化：
     /// 保留域名规则匹配、HTTP→HTTPS、重定向、上游 IP/SNI 改写、脚本注入、证书、hosts 与系统代理模式。
     /// </summary>
     public sealed class AcceleratorService : IDisposable
@@ -47,6 +47,9 @@ namespace SteamTools.Accelerator
 
         public bool ProxyRunning => _proxy.ProxyRunning;
 
+        /// <summary>运行期流量统计，界面「流量统计」直接读取其快照。</summary>
+        public TrafficStatistics Traffic { get; } = new TrafficStatistics();
+
         public IReadOnlyCollection<AccelerationRule> Rules => _rules;
 
         public IReadOnlyCollection<ScriptRule> Scripts => _scripts;
@@ -72,7 +75,7 @@ namespace SteamTools.Accelerator
                     LogDecryptOnlyRules();
                 }
 
-                _proxy.ExceptionFunc = ex => Logger.Error("代理内部异常：" + ex.Message);
+                _proxy.ExceptionFunc = ex => Logger.Error("代理内部异常：" + DescribeException(ex));
                 _proxy.EnableHttp2 = true;
                 _proxy.EnableConnectionPool = true;
                 _proxy.CheckCertificateRevocation = X509RevocationMode.NoCheck;
@@ -80,6 +83,17 @@ namespace SteamTools.Accelerator
                 _proxy.BeforeRequest += OnRequest;
                 _proxy.BeforeResponse += OnResponse;
                 _proxy.ServerCertificateValidationCallback += OnCertificateValidation;
+
+                // 流量统计接线：连接数为 socket 级（隧道模式同样有效）；
+                // 请求数与字节数依赖解密（BeforeResponse 只在可解析的会话上触发）。
+                // 注：Titanium 的 OnRequestBodyWrite / OnResponseBodyWrite 仅在 DEBUG 构建中存在，
+                // 因此字节数改用 HTTP 头里的 Content-Length，chunked 响应不计入。
+                _proxy.ClientConnectionCountChanged += (_, __) => Traffic.SetActiveConnections(_proxy.ClientConnectionCount);
+                _proxy.OnClientConnectionCreate += (_, __) =>
+                {
+                    Traffic.CountConnection();
+                    return Task.CompletedTask;
+                };
 
                 var ip = IPAddress.Parse(_options.ProxyIp);
 
@@ -317,7 +331,7 @@ namespace SteamTools.Accelerator
             var request = e.HttpClient.Request;
             if (request.Host == null) return;
 
-            // 本地域名：提供脚本内容与 CORS 预检，对应原项目的 local.steampp.net 通道。
+            // 本地域名：提供脚本内容与 CORS 预检（hosts 指向回环，由代理自身接管）。
             if (request.Host.IndexOf(_options.LocalDomain, StringComparison.OrdinalIgnoreCase) >= 0)
             {
                 if (string.Equals(request.Method, "OPTIONS", StringComparison.OrdinalIgnoreCase))
@@ -340,6 +354,8 @@ namespace SteamTools.Accelerator
 
             // 两级代理模式下规则交由上游处理；仅保留脚本注入。
             if (_rules.Count == 0 || _options.EnableUpstream) return;
+
+            Traffic.CountRequest(request.Host);
 
             var matched = false;
             foreach (var rule in _rules)
@@ -463,7 +479,7 @@ namespace SteamTools.Accelerator
             var request = e.HttpClient.Request;
             var url = Uri.UnescapeDataString(request.RequestUri.Query.Replace("?request=", string.Empty));
             var origin = request.Headers.GetFirstHeader("Origin")?.Value ?? "*";
-            var cookie = request.Headers.GetFirstHeader("cookie-steamTool")?.Value ??
+            var cookie = request.Headers.GetFirstHeader("x-accelerator-cookie")?.Value ??
                          request.Headers.GetFirstHeader("Cookie")?.Value;
 
             try
@@ -486,6 +502,12 @@ namespace SteamTools.Accelerator
 
         private async Task OnResponse(object sender, SessionEventArgs e)
         {
+            Traffic.CountResponse();
+
+            // 字节数按报文长度估算：优先读 Content-Length 头，其次取代理解析出的长度与已缓冲正文长度。
+            Traffic.CountBytes(false, ResolveLength(e.HttpClient.Response));
+            Traffic.CountBytes(true, ResolveLength(e.HttpClient.Request));
+
             // 免解密模式下拿不到 HTTPS 响应体，也不应改写任何内容。
             if (!_options.DecryptHttps) return;
             if (!_options.EnableScript || _scripts.Count == 0) return;
@@ -496,12 +518,6 @@ namespace SteamTools.Accelerator
                 response.StatusCode != 200 ||
                 response.ContentType?.IndexOf("text/html", StringComparison.OrdinalIgnoreCase) < 0)
                 return;
-
-            if (_options.OnlySteamBrowser)
-            {
-                var ua = request.Headers.GetHeaders("User-Agent")?.FirstOrDefault()?.Value;
-                if (ua == null || !ua.Contains("Valve Steam")) return;
-            }
 
             var scriptHtml = new StringBuilder();
             foreach (var script in _scripts)
@@ -541,6 +557,8 @@ namespace SteamTools.Accelerator
             e.DecryptSsl = false;
             if (e.HttpClient?.Request?.Host == null) return;
 
+            Traffic.CountTunnel(e.HttpClient.Request.Host);
+
             if (e.HttpClient.Request.Host.IndexOf(_options.LocalDomain, StringComparison.OrdinalIgnoreCase) >= 0)
             {
                 e.DecryptSsl = _options.DecryptHttps;
@@ -576,6 +594,32 @@ namespace SteamTools.Accelerator
             }
         }
 
+        /// <summary>取报文长度：优先 Content-Length 头，其次代理解析值，最后取已缓冲正文长度。</summary>
+        private static long ResolveLength(RequestResponseBase? message)
+        {
+            if (message == null) return -1;
+
+            var raw = message.Headers.GetFirstHeader("Content-Length")?.Value;
+            if (long.TryParse(raw, out var parsed) && parsed > 0) return parsed;
+
+            if (message.ContentLength > 0) return message.ContentLength;
+
+            var body = message.Body;
+            return body != null && body.Length > 0 ? body.Length : -1;
+        }
+
+        /// <summary>把异常链拼成一行，代理层的包装异常往往只有 InnerException 里才有真实原因。</summary>
+        private static string DescribeException(Exception ex)        {
+            var text = ex.Message;
+            for (var inner = ex.InnerException; inner != null; inner = inner.InnerException)
+            {
+                if (string.IsNullOrWhiteSpace(inner.Message)) continue;
+                text += " ← " + inner.Message;
+            }
+
+            return text;
+        }
+
         /// <summary>
         /// 免解密模式下 Titanium 仍会检查显式端点是否具备证书，从而触发根证书创建与安装。
         /// 这里给一个仅存在于内存、不写入证书存储的临时自签证书，绕开该检查；它从不参与握手。
@@ -583,7 +627,7 @@ namespace SteamTools.Accelerator
         private static X509Certificate2 CreateTunnelPlaceholderCertificate()
         {
             using var rsa = RSA.Create(2048);
-            var request = new CertificateRequest("CN=SteamTools Tunnel Placeholder", rsa,
+            var request = new CertificateRequest("CN=Accelerator Tunnel Placeholder", rsa,
                 HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
             using var cert = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddYears(1));
             return new X509Certificate2(cert.Export(X509ContentType.Pfx, "tunnel"), "tunnel",

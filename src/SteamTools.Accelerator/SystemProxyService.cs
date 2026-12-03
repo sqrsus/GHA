@@ -83,7 +83,7 @@ namespace SteamTools.Accelerator
                 key.SetValue("ProxyEnable", 1, RegistryValueKind.DWord);
                 key.SetValue("ProxyServer", $"{host}:{port}", RegistryValueKind.String);
 
-                // 只补本地回环例外，保留用户原有的绕过列表（如 api.steampp.net），避免破坏其他软件配置。
+                // 只补本地回环例外，保留用户原有的绕过列表（如其他软件写入的例外域名），避免破坏其配置。
                 var bypass = key.GetValue("ProxyOverride") as string;
                 if (string.IsNullOrWhiteSpace(bypass))
                 {

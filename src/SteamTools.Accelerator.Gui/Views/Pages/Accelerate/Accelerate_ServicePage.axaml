@@ -1,0 +1,139 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:System.Application.UI.ViewModels"
+             x:Name="u"
+             x:DataType="vm:AccelerateServiceViewModel"
+             x:CompileBindings="False"
+             x:Class="System.Application.UI.Views.Pages.Accelerate.Accelerate_ServicePage">
+
+  <UserControl.Styles>
+    <!-- 分组行右侧折叠箭头 -->
+    <Style Selector="ToggleButton.chevron">
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="BorderThickness" Value="0"/>
+      <Setter Property="Padding" Value="8,6"/>
+      <Setter Property="MinWidth" Value="0"/>
+      <Setter Property="FontSize" Value="9"/>
+      <Setter Property="Foreground" Value="{DynamicResource HighlightForegroundBrushKey}"/>
+      <Setter Property="Template">
+        <ControlTemplate>
+          <Border Background="Transparent" Padding="{TemplateBinding Padding}">
+            <ContentPresenter Content="{TemplateBinding Content}"
+                              HorizontalAlignment="Center"
+                              VerticalAlignment="Center"/>
+          </Border>
+        </ControlTemplate>
+      </Setter>
+    </Style>
+  </UserControl.Styles>
+
+  <Grid RowDefinitions="Auto,*" Margin="26,14,26,20">
+
+    <Grid Grid.Row="0" ColumnDefinitions="*,Auto" Margin="0,0,0,12">
+      <StackPanel Spacing="4" VerticalAlignment="Center">
+        <TextBlock Text="加速服务项目" FontSize="15" FontWeight="SemiBold"/>
+        <TextBlock Text="{Binding EnabledSummary}" FontSize="12" Opacity="0.5"/>
+      </StackPanel>
+      <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8">
+        <Button Content="全选" Height="30" Padding="14,0" VerticalContentAlignment="Center"
+                Command="{Binding EnableAllCommand}"/>
+        <Button Content="全不选" Height="30" Padding="14,0" VerticalContentAlignment="Center"
+                Command="{Binding DisableAllCommand}"/>
+        <Button Content="刷新" Height="30" Padding="14,0" VerticalContentAlignment="Center"
+                Command="{Binding RefreshCommand}"/>
+        <Button Content="加速设置" Height="30" Padding="14,0" VerticalContentAlignment="Center"
+                Command="{Binding ProxySettingsCommand}"/>
+      </StackPanel>
+    </Grid>
+
+    <Border Grid.Row="1"
+            CornerRadius="8"
+            Background="{DynamicResource ThemeBrushKey}"
+            BorderThickness="1"
+            BorderBrush="#1F808080"
+            ClipToBounds="True">
+      <Grid>
+        <ScrollViewer VerticalScrollBarVisibility="Auto">
+          <ItemsControl Items="{Binding Groups}">
+            <ItemsControl.ItemTemplate>
+              <DataTemplate>
+                <StackPanel>
+                  <Border BorderThickness="0,0,0,1" BorderBrush="#14808080" Padding="18,0">
+                    <Grid ColumnDefinitions="Auto,Auto,*,Auto,Auto" Height="58">
+                      <CheckBox Grid.Column="0"
+                                Classes="onlyCheckBox"
+                                IsChecked="{Binding ThreeStateEnable,Mode=TwoWay}"
+                                VerticalAlignment="Center"/>
+                      <Border Grid.Column="1"
+                              Width="32" Height="32"
+                              CornerRadius="9"
+                              Background="{Binding IconBrush}"
+                              Margin="10,0,14,0"
+                              VerticalAlignment="Center">
+                        <TextBlock Text="{Binding IconGlyph}"
+                                   Foreground="White"
+                                   FontSize="15"
+                                   FontWeight="Bold"
+                                   HorizontalAlignment="Center"
+                                   VerticalAlignment="Center"/>
+                      </Border>
+                      <TextBlock Grid.Column="2"
+                                 Text="{Binding Name}"
+                                 FontSize="15"
+                                 VerticalAlignment="Center"/>
+                      <TextBlock Grid.Column="3"
+                                 Text="{Binding Summary}"
+                                 FontSize="12"
+                                 Opacity="0.5"
+                                 Margin="0,0,12,0"
+                                 VerticalAlignment="Center"/>
+                      <ToggleButton Grid.Column="4"
+                                    Classes="chevron"
+                                    Content="{Binding ExpandGlyph}"
+                                    IsChecked="{Binding IsExpanded,Mode=TwoWay}"
+                                    VerticalAlignment="Center"/>
+                    </Grid>
+                  </Border>
+
+                  <ItemsControl Items="{Binding ObservableItems}"
+                                IsVisible="{Binding IsExpanded}"
+                                Margin="0,2,0,8">
+                    <ItemsControl.ItemTemplate>
+                      <DataTemplate>
+                        <Grid ColumnDefinitions="Auto,*,Auto" Margin="56,0,22,0" Height="38">
+                          <CheckBox Grid.Column="0"
+                                    IsChecked="{Binding Enable,Mode=TwoWay}"
+                                    VerticalAlignment="Center">
+                            <TextBlock Text="{Binding Name}" FontSize="13"/>
+                          </CheckBox>
+                          <TextBlock Grid.Column="1"
+                                     Text="{Binding DomainsText}"
+                                     FontSize="11"
+                                     Opacity="0.45"
+                                     Margin="12,0"
+                                     TextTrimming="CharacterEllipsis"
+                                     VerticalAlignment="Center"/>
+                          <TextBlock Grid.Column="2"
+                                     Text="{Binding TargetText}"
+                                     FontSize="11"
+                                     Opacity="0.45"
+                                     VerticalAlignment="Center"/>
+                        </Grid>
+                      </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                  </ItemsControl>
+                </StackPanel>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+        </ScrollViewer>
+
+        <TextBlock Text="未读取到加速服务项目，请检查程序目录下的 rules.json 与 groups.json。"
+                   IsVisible="{Binding IsEmpty}"
+                   FontSize="13" Opacity="0.55" TextWrapping="Wrap"
+                   MaxWidth="620" Margin="40"
+                   HorizontalAlignment="Center" VerticalAlignment="Center"/>
+      </Grid>
+    </Border>
+  </Grid>
+</UserControl>

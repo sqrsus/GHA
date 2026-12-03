@@ -10,8 +10,8 @@ namespace SteamTools.Accelerator
     /// <summary>带标记的 hosts 管理：写入时替换标记块，退出时按标记恢复，不破坏用户原有条目。</summary>
     public sealed class HostsFileService
     {
-        private const string BeginTag = "# SteamTools-Accelerator-BEGIN";
-        private const string EndTag = "# SteamTools-Accelerator-END";
+        private const string BeginTag = "# Accelerator-BEGIN";
+        private const string EndTag = "# Accelerator-END";
 
         private readonly string _hostsPath;
 

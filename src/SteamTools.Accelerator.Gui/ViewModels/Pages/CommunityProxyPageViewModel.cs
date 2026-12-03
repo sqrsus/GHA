@@ -1,20 +1,20 @@
 using System;
+using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Windows.Input;
 using SteamTools.Accelerator.Gui;
+using SteamTools.Accelerator.Gui.Models;
 using System.Application.Services;
 using System.Application.Settings;
 
 namespace System.Application.UI.ViewModels
 {
     /// <summary>
-    /// 网络加速页面视图模型。命令与界面控件一一对应，
-    /// 具体动作全部转调 ProxyService（运行状态/分组）与 AcceleratorHost（配置、证书、hosts）。
+    /// 「网络加速」页面视图模型：承载运行状态、概览统计与快捷操作。
+    /// 数据与「加速 → 加速服务」共用同一个 ProxyService，页面只做概览粒度呈现。
     /// </summary>
     public class CommunityProxyPageViewModel : INotifyPropertyChanged
     {
-        private int _activeTab;
-
         public static CommunityProxyPageViewModel Instance { get; } = new CommunityProxyPageViewModel();
 
         public CommunityProxyPageViewModel()
@@ -46,12 +46,6 @@ namespace System.Application.UI.ViewModels
             });
 
             RefreshCommand = new DelegatingCommand(() => ProxyService.Current.Reload());
-
-            SelectTabCommand = new DelegatingCommand(param =>
-            {
-                if (param == null || !int.TryParse(param.ToString(), out var index)) return;
-                ActiveTab = index;
-            });
 
             ToggleScriptCommand = new DelegatingCommand(() =>
                 ProxyService.Current.IsEnableScript = !ProxyService.Current.IsEnableScript);
@@ -97,35 +91,25 @@ namespace System.Application.UI.ViewModels
             });
 
             ResetHostsFileCommand = new DelegatingCommand(() => AcceleratorHost.ResetHosts());
+
+            ProxyService.Current.PropertyChanged += OnProxyServiceChanged;
         }
 
-        /// <summary>当前标签页：0 平台加速、1 游戏加速、2 网络检测。</summary>
-        public int ActiveTab
-        {
-            get => _activeTab;
-            set
-            {
-                if (_activeTab == value) return;
-                _activeTab = value;
-                OnPropertyChanged(nameof(IsPlatformTab));
-                OnPropertyChanged(nameof(IsGameTab));
-                OnPropertyChanged(nameof(IsNetworkTab));
-                OnPropertyChanged(nameof(IsEmptyTab));
-                OnPropertyChanged(nameof(EmptyHint));
-            }
-        }
+        /// <summary>分组列表，供概览页的分组快捷开关使用。</summary>
+        public ObservableCollection<ProxyGroup> Groups => ProxyService.Current.ProxyDomainsList;
 
-        public bool IsPlatformTab => _activeTab == 0;
+        public int GroupCount => ProxyService.Current.GroupCount;
 
-        public bool IsGameTab => _activeTab == 1;
+        public int RuleCount => ProxyService.Current.RuleCount;
 
-        public bool IsNetworkTab => _activeTab == 2;
+        public int EnabledCount => ProxyService.Current.EnabledCount;
 
-        public bool IsEmptyTab => _activeTab != 0;
+        public string EnabledSummary => $"已启用 {EnabledCount} / {RuleCount} 条规则，共 {GroupCount} 个分组";
 
-        public string EmptyHint => IsGameTab
-            ? "当前规则集未包含游戏加速条目。如需启用，可在 groups.json 中为分组补充 category = game，并在 rules.json 中添加对应规则。"
-            : "网络检测功能未包含在本次裁剪范围内，此版本仅保留网络加速核心能力。";
+        public bool IsEmpty => GroupCount == 0;
+
+        /// <summary>当前代理模式文案。</summary>
+        public string ModeText => ProxySettings.EnableWindowsProxy.Value ? "系统代理" : "本地加速(Hosts)";
 
         /// <summary>原版为 macOS 专用按钮，此版本恒不可见，保留控件以维持布局一致。</summary>
         public bool IsMacOS => false;
@@ -135,8 +119,6 @@ namespace System.Application.UI.ViewModels
         public ICommand OneKeyAccelerateCommand { get; }
 
         public ICommand RefreshCommand { get; }
-
-        public ICommand SelectTabCommand { get; }
 
         public ICommand ToggleScriptCommand { get; }
 
@@ -160,21 +142,26 @@ namespace System.Application.UI.ViewModels
 
         public ICommand ResetHostsFileCommand { get; }
 
+        private void OnProxyServiceChanged(object sender, PropertyChangedEventArgs e)
+        {
+            switch (e.PropertyName)
+            {
+                case nameof(ProxyService.EnabledCount):
+                    OnPropertyChanged(nameof(EnabledCount));
+                    OnPropertyChanged(nameof(EnabledSummary));
+                    break;
+                case nameof(ProxyService.GroupCount):
+                    OnPropertyChanged(nameof(GroupCount));
+                    OnPropertyChanged(nameof(RuleCount));
+                    OnPropertyChanged(nameof(EnabledSummary));
+                    OnPropertyChanged(nameof(IsEmpty));
+                    break;
+            }
+        }
+
         public event PropertyChangedEventHandler PropertyChanged;
 
         private void OnPropertyChanged(string name)
             => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
-    }
-
-    /// <summary>网络加速设置窗口视图模型，仅提供窗口标题与代理类型选项。</summary>
-    public class ProxySettingsWindowViewModel
-    {
-        public string Title => Resx.R.Current.Res.Title;
-
-        public string[] ProxyTypes => AcceleratorHost.UpstreamTypes;
-
-        public string[] SystemProxyIps { get; } = { "127.0.0.1", "0.0.0.0" };
-
-        public string[] ProxyDNSs { get; } = { "", "223.5.5.5", "119.29.29.29", "1.1.1.1" };
     }
 }

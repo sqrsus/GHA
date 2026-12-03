@@ -1,0 +1,65 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:System.Application.UI.ViewModels"
+             x:Name="u"
+             x:DataType="vm:AccelerateNetworkTestViewModel"
+             x:CompileBindings="False"
+             x:Class="System.Application.UI.Views.Pages.Accelerate.Accelerate_NetworkTestPage">
+
+  <Grid Margin="26,14,26,20" RowDefinitions="Auto,*">
+
+    <Grid Grid.Row="0" ColumnDefinitions="*,Auto" Margin="0,0,0,12">
+      <StackPanel Spacing="4" VerticalAlignment="Center">
+        <TextBlock Text="{Binding Summary}" FontSize="13" Opacity="0.75"/>
+        <TextBlock Text="检测方式：按核心层同一套 DNS 解析域名，再对 443 端口建立 TCP 连接并计时。"
+                   FontSize="11" Opacity="0.45" TextWrapping="Wrap"/>
+      </StackPanel>
+      <Button Grid.Column="1" Classes="action"
+              Content="开始检测"
+              MinWidth="110" Height="34"
+              HorizontalContentAlignment="Center"
+              VerticalContentAlignment="Center"
+              IsVisible="{Binding IsIdle}"
+              Command="{Binding TestCommand}"/>
+      <Button Grid.Column="1" Content="检测中…" Height="34" Padding="14,0"
+              VerticalContentAlignment="Center"
+              IsVisible="{Binding IsTesting}"
+              IsEnabled="False"/>
+    </Grid>
+
+    <Border Grid.Row="1"
+            CornerRadius="8"
+            Background="{DynamicResource ThemeBrushKey}"
+            BorderThickness="1"
+            BorderBrush="#1F808080"
+            ClipToBounds="True">
+      <Grid RowDefinitions="Auto,*">
+        <Grid Grid.Row="0" ColumnDefinitions="*,160,110" Margin="18,10,18,8">
+          <TextBlock Text="域名" FontSize="11" Opacity="0.45"/>
+          <TextBlock Grid.Column="1" Text="解析地址" FontSize="11" Opacity="0.45"/>
+          <TextBlock Grid.Column="2" Text="连通性" FontSize="11" Opacity="0.45" HorizontalAlignment="Right"/>
+        </Grid>
+
+        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+          <ItemsControl Items="{Binding Targets}">
+            <ItemsControl.ItemTemplate>
+              <DataTemplate>
+                <Border BorderThickness="0,1,0,0" BorderBrush="#14808080" Padding="18,0">
+                  <Grid ColumnDefinitions="*,160,110" Height="44">
+                    <TextBlock Text="{Binding Host}" FontSize="13" VerticalAlignment="Center"
+                               TextTrimming="CharacterEllipsis"/>
+                    <TextBlock Grid.Column="1" Text="{Binding AddressText}" FontSize="12" Opacity="0.6"
+                               VerticalAlignment="Center"/>
+                    <TextBlock Grid.Column="2" Text="{Binding Status}" FontSize="12"
+                               Foreground="{Binding StatusBrush}"
+                               HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                  </Grid>
+                </Border>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+        </ScrollViewer>
+      </Grid>
+    </Border>
+  </Grid>
+</UserControl>

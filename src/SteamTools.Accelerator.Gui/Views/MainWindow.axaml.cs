@@ -1,5 +1,6 @@
 using Avalonia.Controls;
 using Avalonia.Markup.Xaml;
+using System.Application.UI.ViewModels;
 
 namespace SteamTools.Accelerator.Gui
 {
@@ -8,6 +9,7 @@ namespace SteamTools.Accelerator.Gui
         public MainWindow()
         {
             InitializeComponent();
+            DataContext = MainWindowViewModel.Current;
         }
 
         private void InitializeComponent()

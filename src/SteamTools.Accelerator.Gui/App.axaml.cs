@@ -38,6 +38,18 @@ namespace SteamTools.Accelerator.Gui
             if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
             {
                 desktop.MainWindow = new MainWindow();
+
+                // 平台初始化完成后再应用启动参数（--page / --tab），此时 DispatcherTimer 可用
+                if (Program.StartupPage.HasValue)
+                    System.Application.UI.ViewModels.MainWindowViewModel.Current.PageIndex = Program.StartupPage.Value;
+                if (Program.StartupTab.HasValue)
+                    System.Application.UI.ViewModels.AcceleratePageViewModel.Instance.ActiveTab = Program.StartupTab.Value;
+
+                // 调试用：--autostart 直接启动加速，便于核验日志与流量计数
+                if (Program.Autostart)
+                    System.Application.UI.ViewModels.CommunityProxyPageViewModel.Instance
+                        .StartProxyButton_Click.Execute("True");
+
                 desktop.ShutdownRequested += (_, __) => ProxyService.Current.Shutdown();
             }
 

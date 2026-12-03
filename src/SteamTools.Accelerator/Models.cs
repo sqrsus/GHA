@@ -42,7 +42,7 @@ namespace SteamTools.Accelerator
 
         public bool Ipv6 { get; set; }
 
-        public string CertificateName { get; set; } = "SteamTools";
+        public string CertificateName { get; set; } = "Accelerator";
 
         public int CertificateValidDays { get; set; } = 300;
 
@@ -57,13 +57,11 @@ namespace SteamTools.Accelerator
 
         public bool EnableScript { get; set; } = true;
 
-        public bool OnlySteamBrowser { get; set; }
-
         public string RulesFile { get; set; } = "rules.json";
 
         public string ScriptsDirectory { get; set; } = "scripts";
 
-        public string LocalDomain { get; set; } = "local.steampp.net";
+        public string LocalDomain { get; set; } = "local.accelerator.lan";
 
         /// <summary>hosts 模式下是否自动写入带标记的 hosts 条目，退出时恢复。</summary>
         public bool ManageHosts { get; set; } = true;
@@ -125,7 +123,7 @@ namespace SteamTools.Accelerator
         /// <summary>排序权重，升序排列。</summary>
         public int Order { get; set; }
 
-        /// <summary>platform：平台加速；game：游戏加速。</summary>
+        /// <summary>分组类别，当前仅保留 platform（平台加速）。</summary>
         public string Category { get; set; } = "platform";
     }
 

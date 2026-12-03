@@ -6,30 +6,19 @@
 
 | # | 分组 | 条目数 | 默认启用 | 徽标 | 数据来源 |
 | --- | --- | --- | --- | --- | --- |
-| 1 | Steam 服务 | 5 | 1 | S #2A475E | 原版仓库 Mock 数据 |
-| 2 | Twitch 直播 | 7 | 0 | T #9146FF | 原版仓库 Mock 数据 |
-| 3 | Origin | 1 | 0 | O #F56C2D | 原版仓库 Mock 数据 |
-| 4 | Uplay | 1 | 0 | U #0070FF | 原版仓库 Mock 数据 |
-| 5 | 公共 CDN | 3 | 3 | C #F5A623 | 本次补充 |
-| 6 | Google 翻译 | 1 | 0 | 译 #4285F4 | 本次补充 |
-| 7 | Spotify | 2 | 0 | ♪ #1DB954 | 本次补充 |
-| 8 | 国外验证平台 | 3 | 3 | ✓ #8B5CF6 | 本次补充 |
-| 9 | Github | 3 | 3 | G #6E7681 | 原版仓库 Mock 数据 |
-| 10 | Roblox | 2 | 0 | R #E2231A | 本次补充 |
-| 11 | Mod.io | 2 | 0 | M #0EA5E9 | 本次补充 |
-| — | **合计** | **30** | **10** | — | — |
+| 1 | Twitch 直播 | 7 | 0 | T #9146FF | 原版仓库 Mock 数据 |
+| 2 | Origin | 1 | 0 | O #F56C2D | 原版仓库 Mock 数据 |
+| 3 | Uplay | 1 | 0 | U #0070FF | 原版仓库 Mock 数据 |
+| 4 | 公共 CDN | 3 | 3 | C #F5A623 | 本次补充 |
+| 5 | Google 翻译 | 1 | 0 | 译 #4285F4 | 本次补充 |
+| 6 | Spotify | 2 | 0 | ♪ #1DB954 | 本次补充 |
+| 7 | 国外验证平台 | 3 | 3 | ✓ #8B5CF6 | 本次补充 |
+| 8 | Github | 3 | 3 | G #6E7681 | 原版仓库 Mock 数据 |
+| 9 | Roblox | 2 | 0 | R #E2231A | 本次补充 |
+| 10 | Mod.io | 2 | 0 | M #0EA5E9 | 本次补充 |
+| — | **合计** | **25** | **9** | — | — |
 
 ## 二、逐条明细
-
-### Steam 服务（5 项，默认启用 1 项）
-
-| 条目 | 匹配域名 | 转发目标 | 端口 | 默认 | 来源 |
-| --- | --- | --- | --- | --- | --- |
-| Steam 社区 | steamcommunity.com | steamcommunity.rmbgame.net | 443 | ✅ | 原版 |
-| Steam 商店 | store.steampowered.com、api.steampowered.com、checkout.steampowered.com | steamstore.rmbgame.net | 443 | — | 原版 |
-| Steam 更新 | media.steampowered.com、client-update.akamai.steamstatic.com | steammedia.rmbgame.net | 443 | — | 原版 |
-| Steam 图片 | steamcdn-a.akamaihd.net、steamuserimages-a.akamaihd.net、cdn.akamai.steamstatic.com | steamimage.rmbgame.net | 443 | — | 原版 |
-| Steam 好友聊天 | steam-chat.com | steamchat.rmbgame.net | 443 | — | 原版 |
 
 ### Twitch 直播（7 项，默认启用 0 项）
 
@@ -47,7 +36,7 @@
 
 | 条目 | 匹配域名 | 转发目标 | 端口 | 默认 | 来源 |
 | --- | --- | --- | --- | --- | --- |
-| Origin 游戏下载(akamai) | origin-a.akamaihd.net | originakamaidownload.rmbgame.net | 443 | — | 原版 |
+| Origin 下载(akamai) | origin-a.akamaihd.net | originakamaidownload.rmbgame.net | 443 | — | 原版 |
 
 ### Uplay（1 项，默认启用 0 项）
 
@@ -108,12 +97,12 @@
 
 ## 三、需要你确认的 6 处判断
 
-1. **第三方镜像归属**：`Steam 服务`、`Twitch 网页`、`Origin`、`Uplay` 的转发目标沿用原版 `*.rmbgame.net` 镜像。实测这些域名可解析且 443 可连通，但属于原作者/第三方服务器，长期可用性不由本项目保证。若你希望完全不依赖第三方，可将 `forwardDomainName` 置空（程序会回退为直连原域名 + 自定义 DNS + 去除 SNI）。
+1. **第三方镜像归属**：`Twitch 网页`、`Origin`、`Uplay` 的转发目标沿用原版 `*.rmbgame.net` 镜像。实测这些域名可解析且 443 可连通，但属于原作者/第三方服务器，长期可用性不由本项目保证。若你希望完全不依赖第三方，可将 `forwardDomainName` 置空（程序会回退为直连原域名 + 自定义 DNS + 去除 SNI）。
 2. **`github.rmbgame.net` 已失效**（DNS 无记录），因此 `Github` 三个条目改为直连，未沿用原版镜像。
 3. **`twitchchat.rmbgame.net` 443 不可连通**，`Twitch 直播聊天` 改为直连。原版 `Twitch 登录` 等条目硬编码了 2019 年的 AWS IP，已统一改为直连，避免 IP 失效导致打不开。
 4. **`Google reCAPTCHA`** 采用重定向到 `https://www.recaptcha.net`（原版做法），仅对 `www.google.com/recaptcha`、`www.gstatic.com/recaptcha` 路径生效，不影响 Google 搜索等其他页面。
 5. **补充分组的域名**（公共 CDN、Google 翻译、Spotify、Roblox、Mod.io）由我按各平台常用域名整理，原版仓库无对应数据，需你确认是否与实际使用场景一致、是否需要增删。
-6. **分组图标**：原版图标由云端按 ImageId 下发，离线版改为品牌色圆角块 + 标识字符（S/T/O/U/C/译/♪/✓/G/R/M），非官方 Logo。若需要真实 Logo，需你提供图标文件或授权来源。
+6. **分组图标**：原版图标由云端按 ImageId 下发，离线版改为品牌色圆角块 + 标识字符（T/O/U/C/译/♪/✓/G/R/M），非官方 Logo。若需要真实 Logo，需你提供图标文件或授权来源。
 
 ## 四、规则匹配与生效方式（便于判断数据是否合理）
 

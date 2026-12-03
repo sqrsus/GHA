@@ -147,6 +147,9 @@ namespace System.Application.Services
         /// <summary>分组总数，用于界面统计文案。</summary>
         public int GroupCount => ProxyDomainsList.Count;
 
+        /// <summary>全部规则条数。</summary>
+        public int RuleCount => ProxyDomainsList.Sum(g => g.ObservableItems.Count);
+
         /// <summary>已勾选规则数量。</summary>
         public int EnabledCount => ProxyDomainsList.SelectMany(g => g.ObservableItems).Count(i => i.Enable);
 

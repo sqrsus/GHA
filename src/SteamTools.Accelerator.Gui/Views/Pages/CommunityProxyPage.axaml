@@ -8,23 +8,10 @@
              x:Name="u"
              x:DataType="vm:CommunityProxyPageViewModel"
              x:CompileBindings="False"
-             mc:Ignorable="d" d:DesignWidth="1080" d:DesignHeight="680"
+             mc:Ignorable="d" d:DesignWidth="1160" d:DesignHeight="700"
              x:Class="System.Application.UI.Views.Pages.CommunityProxyPage">
 
   <UserControl.Styles>
-    <!-- 标签页按钮：无边框文本，选中态由下方 2px 指示条表达 -->
-    <Style Selector="Button.tab">
-      <Setter Property="Background" Value="Transparent"/>
-      <Setter Property="BorderThickness" Value="0"/>
-      <Setter Property="Padding" Value="0"/>
-      <Setter Property="MinWidth" Value="0"/>
-      <Setter Property="MinHeight" Value="0"/>
-      <Setter Property="FontSize" Value="14"/>
-      <Setter Property="Foreground" Value="{DynamicResource HighlightForegroundBrushKey}"/>
-    </Style>
-    <Style Selector="Button.tab /template/ ContentPresenter">
-      <Setter Property="Background" Value="Transparent"/>
-    </Style>
     <!-- 分组行右侧折叠箭头 -->
     <Style Selector="ToggleButton.chevron">
       <Setter Property="Background" Value="Transparent"/>
@@ -45,271 +32,215 @@
     </Style>
   </UserControl.Styles>
 
-  <Panel>
-    <!-- ================= 配置态 ================= -->
-    <Grid IsVisible="{ReflectionBinding Source={x:Static service:ProxyService.Current},Path=!ProxyStatus,Mode=OneWay}"
-          RowDefinitions="Auto,Auto,*">
+  <Grid RowDefinitions="Auto,Auto,Auto,*">
 
-      <!-- 标题区 -->
-      <Border Grid.Row="0"
-              Padding="26,20,26,12"
-              Background="{DynamicResource ThemeBrushKey}"
-              BorderThickness="0,0,0,1"
-              BorderBrush="#1F808080">
-        <Grid ColumnDefinitions="Auto,*,Auto">
-          <Border Grid.Column="0"
-                  Width="48" Height="48"
-                  CornerRadius="12"
-                  Background="#0EA5A5"
-                  VerticalAlignment="Top">
-            <TextBlock Text="⚡"
-                       FontSize="24"
-                       Foreground="White"
-                       HorizontalAlignment="Center"
-                       VerticalAlignment="Center"/>
-          </Border>
+    <!-- ================= 标题区 ================= -->
+    <Border Grid.Row="0"
+            Padding="26,20,26,14"
+            BorderThickness="0,0,0,1"
+            BorderBrush="#1F808080">
+      <Grid ColumnDefinitions="Auto,*,Auto">
+        <Border Grid.Column="0"
+                Width="48" Height="48"
+                CornerRadius="12"
+                Background="#0EA5A5"
+                VerticalAlignment="Top">
+          <TextBlock Text="⚡" FontSize="24" Foreground="White"
+                     HorizontalAlignment="Center" VerticalAlignment="Center"/>
+        </Border>
 
-          <StackPanel Grid.Column="1" Margin="14,0,0,0" VerticalAlignment="Center" Spacing="3">
-            <TextBlock Text="网络加速" FontSize="26" FontWeight="Bold"/>
-            <StackPanel Orientation="Horizontal" Spacing="8">
-              <TextBlock Text="作者：SteamTools 开源社区" FontSize="12" Opacity="0.65"/>
-              <Border Background="#260EA5A5" CornerRadius="3" Padding="6,0">
-                <TextBlock Text="开源版" FontSize="11" Foreground="#0EA5A5"/>
-              </Border>
-            </StackPanel>
-            <TextBlock Text="提供 Steam 等平台与常用网站的访问加速，以及页面脚本注入能力"
-                       FontSize="12"
-                       Opacity="0.55"/>
+        <StackPanel Grid.Column="1" Margin="14,0,0,0" VerticalAlignment="Center" Spacing="3">
+          <TextBlock Text="网络加速" FontSize="26" FontWeight="Bold"/>
+          <StackPanel Orientation="Horizontal" Spacing="8">
+            <TextBlock Text="作者：开源社区" FontSize="12" Opacity="0.65"/>
+            <Border Background="#260EA5A5" CornerRadius="3" Padding="6,0">
+              <TextBlock Text="开源版" FontSize="11" Foreground="#0EA5A5"/>
+            </Border>
           </StackPanel>
+          <TextBlock Text="按域名规则接管连接，为常用平台与网站提供访问加速"
+                     FontSize="12" Opacity="0.55"/>
+        </StackPanel>
 
-          <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Top">
-            <Button Classes="action"
-                    Content="一键加速"
-                    MinWidth="110" Height="36"
-                    HorizontalContentAlignment="Center"
-                    VerticalContentAlignment="Center"
-                    Command="{Binding OneKeyAccelerateCommand}"/>
-            <Button Content="刷新" Height="36" Padding="14,0"
-                    VerticalContentAlignment="Center"
-                    Command="{Binding RefreshCommand}"/>
-            <Button Content="加速设置" Height="36" Padding="14,0"
-                    VerticalContentAlignment="Center"
-                    Command="{Binding ProxySettingsCommand}"/>
-            <Button Content="⋯" Height="36" Width="36" Padding="0"
-                    HorizontalContentAlignment="Center"
-                    VerticalContentAlignment="Center">
-              <Button.Flyout>
-                <MenuFlyout Placement="BottomEdgeAlignedRight">
-                  <MenuItem Header="启用 / 停用脚本注入" Command="{Binding ToggleScriptCommand}"/>
-                  <MenuItem Header="切换为系统代理模式" Command="{Binding UseSystemProxyCommand}"/>
-                  <MenuItem Header="切换为 Hosts 本地加速模式" Command="{Binding UseHostsModeCommand}"/>
-                  <MenuItem Header="安装证书" Command="{Binding SetupCertificateCommand}"/>
-                  <MenuItem Header="删除证书" Command="{Binding DeleteCertificateCommand}"/>
-                  <MenuItem Header="打开证书目录" Command="{Binding OpenCertificateDirCommand}"/>
-                  <MenuItem Header="编辑 hosts" Command="{Binding EditHostsFileCommand}"/>
-                  <MenuItem Header="打开 hosts 目录" Command="{Binding OpenHostsDirCommand}"/>
-                  <MenuItem Header="重置 hosts" Command="{Binding ResetHostsFileCommand}"/>
-                </MenuFlyout>
-              </Button.Flyout>
-            </Button>
-          </StackPanel>
-        </Grid>
-      </Border>
-
-      <!-- 标签页 -->
-      <Border Grid.Row="1" Padding="26,10,26,0">
-        <StackPanel Orientation="Horizontal" Spacing="26">
-          <Button Classes="tab" Command="{Binding SelectTabCommand}" CommandParameter="0">
-            <StackPanel Spacing="7">
-              <TextBlock Text="平台加速" FontSize="14"/>
-              <Border Height="2" CornerRadius="1" Background="#0EA5A5" IsVisible="{Binding IsPlatformTab}"/>
-            </StackPanel>
-          </Button>
-          <Button Classes="tab" Command="{Binding SelectTabCommand}" CommandParameter="1">
-            <StackPanel Spacing="7">
-              <TextBlock Text="游戏加速" FontSize="14"/>
-              <Border Height="2" CornerRadius="1" Background="#0EA5A5" IsVisible="{Binding IsGameTab}"/>
-            </StackPanel>
-          </Button>
-          <Button Classes="tab" Command="{Binding SelectTabCommand}" CommandParameter="2">
-            <StackPanel Spacing="7">
-              <TextBlock Text="网络检测" FontSize="14"/>
-              <Border Height="2" CornerRadius="1" Background="#0EA5A5" IsVisible="{Binding IsNetworkTab}"/>
-            </StackPanel>
+        <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Top">
+          <Button Classes="action"
+                  Content="一键加速"
+                  MinWidth="110" Height="36"
+                  HorizontalContentAlignment="Center"
+                  VerticalContentAlignment="Center"
+                  IsVisible="{ReflectionBinding Source={x:Static service:ProxyService.Current},Path=!ProxyStatus,Mode=OneWay}"
+                  Command="{Binding OneKeyAccelerateCommand}"/>
+          <Button Content="停止加速" Height="36" Padding="14,0"
+                  VerticalContentAlignment="Center"
+                  IsVisible="{ReflectionBinding Source={x:Static service:ProxyService.Current},Path=ProxyStatus,Mode=OneWay}"
+                  Command="{Binding StartProxyButton_Click}"
+                  CommandParameter="False"/>
+          <Button Content="刷新" Height="36" Padding="14,0"
+                  VerticalContentAlignment="Center"
+                  Command="{Binding RefreshCommand}"/>
+          <Button Content="加速设置" Height="36" Padding="14,0"
+                  VerticalContentAlignment="Center"
+                  Command="{Binding ProxySettingsCommand}"/>
+          <Button Content="⋯" Height="36" Width="36" Padding="0"
+                  HorizontalContentAlignment="Center"
+                  VerticalContentAlignment="Center">
+            <Button.Flyout>
+              <MenuFlyout Placement="BottomEdgeAlignedRight">
+                <MenuItem Header="启用 / 停用脚本注入" Command="{Binding ToggleScriptCommand}"/>
+                <MenuItem Header="切换为系统代理模式" Command="{Binding UseSystemProxyCommand}"/>
+                <MenuItem Header="切换为 Hosts 本地加速模式" Command="{Binding UseHostsModeCommand}"/>
+                <MenuItem Header="安装证书" Command="{Binding SetupCertificateCommand}"/>
+                <MenuItem Header="删除证书" Command="{Binding DeleteCertificateCommand}"/>
+                <MenuItem Header="打开证书目录" Command="{Binding OpenCertificateDirCommand}"/>
+                <MenuItem Header="编辑 hosts" Command="{Binding EditHostsFileCommand}"/>
+                <MenuItem Header="打开 hosts 目录" Command="{Binding OpenHostsDirCommand}"/>
+                <MenuItem Header="重置 hosts" Command="{Binding ResetHostsFileCommand}"/>
+              </MenuFlyout>
+            </Button.Flyout>
           </Button>
         </StackPanel>
-      </Border>
+      </Grid>
+    </Border>
 
-      <!-- 平台列表 -->
-      <Border Grid.Row="2"
-              Margin="26,10,26,18"
-              CornerRadius="8"
-              Background="{DynamicResource ThemeBrushKey}"
-              BorderThickness="1"
-              BorderBrush="#1F808080"
-              ClipToBounds="True">
-        <Grid>
-          <ScrollViewer IsVisible="{Binding IsPlatformTab}" VerticalScrollBarVisibility="Auto">
-            <ItemsControl Items="{ReflectionBinding Source={x:Static service:ProxyService.Current},Path=ProxyDomainsList,Mode=OneWay}">
-              <ItemsControl.ItemTemplate>
-                <DataTemplate>
-                  <StackPanel>
-                    <Border BorderThickness="0,0,0,1" BorderBrush="#14808080" Padding="18,0">
-                      <Grid ColumnDefinitions="Auto,Auto,*,Auto,Auto" Height="58">
-                        <CheckBox Grid.Column="0"
-                                  Classes="onlyCheckBox"
-                                  IsChecked="{Binding ThreeStateEnable,Mode=TwoWay}"
-                                  VerticalAlignment="Center"/>
-                        <Border Grid.Column="1"
-                                Width="32" Height="32"
-                                CornerRadius="9"
-                                Background="{Binding IconBrush}"
-                                Margin="10,0,14,0"
-                                VerticalAlignment="Center">
-                          <TextBlock Text="{Binding IconGlyph}"
-                                     Foreground="White"
-                                     FontSize="15"
-                                     FontWeight="Bold"
-                                     HorizontalAlignment="Center"
-                                     VerticalAlignment="Center"/>
-                        </Border>
-                        <TextBlock Grid.Column="2"
-                                   Text="{Binding Name}"
-                                   FontSize="15"
-                                   VerticalAlignment="Center"/>
-                        <TextBlock Grid.Column="3"
-                                   Text="{Binding Summary}"
-                                   FontSize="12"
-                                   Opacity="0.5"
-                                   Margin="0,0,12,0"
-                                   VerticalAlignment="Center"/>
-                        <ToggleButton Grid.Column="4"
-                                      Classes="chevron"
-                                      Content="{Binding ExpandGlyph}"
-                                      IsChecked="{Binding IsExpanded,Mode=TwoWay}"
-                                      VerticalAlignment="Center"/>
-                      </Grid>
+    <!-- ================= 运行状态 ================= -->
+    <Border Grid.Row="1"
+            Margin="26,16,26,0"
+            Padding="18,14"
+            CornerRadius="8"
+            Background="{DynamicResource ThemeBrushKey}"
+            BorderThickness="1"
+            BorderBrush="#1F808080">
+      <Grid ColumnDefinitions="Auto,*,Auto">
+        <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+          <Border Width="10" Height="10" CornerRadius="5" Background="#6B7280"
+                  IsVisible="{ReflectionBinding Source={x:Static service:ProxyService.Current},Path=!ProxyStatus,Mode=OneWay}"/>
+          <Border Width="10" Height="10" CornerRadius="5" Background="#22C55E"
+                  IsVisible="{ReflectionBinding Source={x:Static service:ProxyService.Current},Path=ProxyStatus,Mode=OneWay}"/>
+          <TextBlock Text="未启动" FontSize="18"
+                     IsVisible="{ReflectionBinding Source={x:Static service:ProxyService.Current},Path=!ProxyStatus,Mode=OneWay}"/>
+          <StackPanel Orientation="Horizontal" Spacing="8"
+                      IsVisible="{ReflectionBinding Source={x:Static service:ProxyService.Current},Path=ProxyStatus,Mode=OneWay}">
+            <TextBlock Text="已加速" FontSize="18" VerticalAlignment="Center"/>
+            <TextBlock FontSize="18" VerticalAlignment="Center"
+                       Text="{Binding AccelerateTime,Source={x:Static service:ProxyService.Current},StringFormat= {}{0:hh\\:mm\\:ss}}"/>
+          </StackPanel>
+        </StackPanel>
+
+        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="22"
+                    Margin="34,0,0,0" VerticalAlignment="Center">
+          <StackPanel Spacing="3">
+            <TextBlock Text="加速模式" FontSize="11" Opacity="0.5"/>
+            <StackPanel Orientation="Horizontal" Spacing="4">
+              <TextBlock Text="系统代理" FontSize="13"
+                         IsVisible="{Binding Source={x:Static ms:ProxySettings.EnableWindowsProxy},Path=Value}"/>
+              <TextBlock Text="本地加速(Hosts)" FontSize="13"
+                         IsVisible="{Binding Source={x:Static ms:ProxySettings.EnableWindowsProxy},Path=!Value}"/>
+            </StackPanel>
+          </StackPanel>
+          <StackPanel Spacing="3">
+            <TextBlock Text="脚本注入" FontSize="11" Opacity="0.5"/>
+            <StackPanel Orientation="Horizontal" Spacing="4">
+              <TextBlock Text="已启用" FontSize="13"
+                         IsVisible="{Binding Source={x:Static service:ProxyService.Current},Path=IsEnableScript}"/>
+              <TextBlock Text="已停用" FontSize="13" Opacity="0.5"
+                         IsVisible="{Binding Source={x:Static service:ProxyService.Current},Path=!IsEnableScript}"/>
+            </StackPanel>
+          </StackPanel>
+        </StackPanel>
+
+        <TextBlock Grid.Column="2" Text="{Binding EnabledSummary}" FontSize="12"
+                   Opacity="0.6" VerticalAlignment="Center"/>
+      </Grid>
+    </Border>
+
+    <!-- ================= 概览统计 ================= -->
+    <Grid Grid.Row="2" Margin="26,14,26,0" ColumnDefinitions="*,*,*,*">
+      <Border Grid.Column="0" Margin="0,0,10,0" Padding="16,12" CornerRadius="8"
+              Background="{DynamicResource ThemeBrushKey}" BorderThickness="1" BorderBrush="#1F808080">
+        <StackPanel Spacing="4">
+          <TextBlock Text="加速分组" FontSize="11" Opacity="0.5"/>
+          <TextBlock Text="{Binding GroupCount}" FontSize="24" FontWeight="Bold"/>
+        </StackPanel>
+      </Border>
+      <Border Grid.Column="1" Margin="0,0,10,0" Padding="16,12" CornerRadius="8"
+              Background="{DynamicResource ThemeBrushKey}" BorderThickness="1" BorderBrush="#1F808080">
+        <StackPanel Spacing="4">
+          <TextBlock Text="规则条数" FontSize="11" Opacity="0.5"/>
+          <TextBlock Text="{Binding RuleCount}" FontSize="24" FontWeight="Bold"/>
+        </StackPanel>
+      </Border>
+      <Border Grid.Column="2" Margin="0,0,10,0" Padding="16,12" CornerRadius="8"
+              Background="{DynamicResource ThemeBrushKey}" BorderThickness="1" BorderBrush="#1F808080">
+        <StackPanel Spacing="4">
+          <TextBlock Text="已启用" FontSize="11" Opacity="0.5"/>
+          <TextBlock Text="{Binding EnabledCount}" FontSize="24" FontWeight="Bold" Foreground="#0EA5A5"/>
+        </StackPanel>
+      </Border>
+      <Border Grid.Column="3" Padding="16,12" CornerRadius="8"
+              Background="{DynamicResource ThemeBrushKey}" BorderThickness="1" BorderBrush="#1F808080">
+        <StackPanel Spacing="4">
+          <TextBlock Text="运行状态" FontSize="11" Opacity="0.5"/>
+          <TextBlock Text="加速中" FontSize="18" FontWeight="Bold" Foreground="#22C55E"
+                     IsVisible="{ReflectionBinding Source={x:Static service:ProxyService.Current},Path=ProxyStatus,Mode=OneWay}"/>
+          <TextBlock Text="未启动" FontSize="18" FontWeight="Bold" Opacity="0.5"
+                     IsVisible="{ReflectionBinding Source={x:Static service:ProxyService.Current},Path=!ProxyStatus,Mode=OneWay}"/>
+        </StackPanel>
+      </Border>
+    </Grid>
+
+    <!-- ================= 分组快捷开关 ================= -->
+    <Border Grid.Row="3"
+            Margin="26,14,26,20"
+            CornerRadius="8"
+            Background="{DynamicResource ThemeBrushKey}"
+            BorderThickness="1"
+            BorderBrush="#1F808080"
+            ClipToBounds="True">
+      <Grid RowDefinitions="Auto,*">
+        <Grid Grid.Row="0" ColumnDefinitions="*,Auto" Margin="18,12,18,8">
+          <TextBlock Text="分组快捷开关" FontSize="15" FontWeight="SemiBold" VerticalAlignment="Center"/>
+          <TextBlock Grid.Column="1" Text="逐条勾选请前往「加速 → 加速服务」"
+                     FontSize="11" Opacity="0.5" VerticalAlignment="Center"/>
+        </Grid>
+
+        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+          <ItemsControl Items="{Binding Groups}">
+            <ItemsControl.ItemTemplate>
+              <DataTemplate>
+                <Border BorderThickness="0,1,0,0" BorderBrush="#14808080" Padding="18,0">
+                  <Grid ColumnDefinitions="Auto,Auto,*,Auto" Height="52">
+                    <CheckBox Grid.Column="0"
+                              Classes="onlyCheckBox"
+                              IsChecked="{Binding ThreeStateEnable,Mode=TwoWay}"
+                              VerticalAlignment="Center"/>
+                    <Border Grid.Column="1"
+                            Width="28" Height="28"
+                            CornerRadius="8"
+                            Background="{Binding IconBrush}"
+                            Margin="10,0,12,0"
+                            VerticalAlignment="Center">
+                      <TextBlock Text="{Binding IconGlyph}"
+                                 Foreground="White"
+                                 FontSize="13"
+                                 FontWeight="Bold"
+                                 HorizontalAlignment="Center"
+                                 VerticalAlignment="Center"/>
                     </Border>
+                    <TextBlock Grid.Column="2" Text="{Binding Name}" FontSize="14" VerticalAlignment="Center"/>
+                    <TextBlock Grid.Column="3" Text="{Binding Summary}" FontSize="12"
+                               Opacity="0.5" VerticalAlignment="Center"/>
+                  </Grid>
+                </Border>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+        </ScrollViewer>
 
-                    <ItemsControl Items="{Binding ObservableItems}"
-                                  IsVisible="{Binding IsExpanded}"
-                                  Margin="0,2,0,8">
-                      <ItemsControl.ItemTemplate>
-                        <DataTemplate>
-                          <Grid ColumnDefinitions="Auto,*,Auto" Margin="56,0,22,0" Height="38">
-                            <CheckBox Grid.Column="0"
-                                      IsChecked="{Binding Enable,Mode=TwoWay}"
-                                      VerticalAlignment="Center">
-                              <TextBlock Text="{Binding Name}" FontSize="13"/>
-                            </CheckBox>
-                            <TextBlock Grid.Column="1"
-                                       Text="{Binding DomainsText}"
-                                       FontSize="11"
-                                       Opacity="0.45"
-                                       Margin="12,0"
-                                       TextTrimming="CharacterEllipsis"
-                                       VerticalAlignment="Center"/>
-                            <TextBlock Grid.Column="2"
-                                       Text="{Binding TargetText}"
-                                       FontSize="11"
-                                       Opacity="0.45"
-                                       VerticalAlignment="Center"/>
-                          </Grid>
-                        </DataTemplate>
-                      </ItemsControl.ItemTemplate>
-                    </ItemsControl>
-                  </StackPanel>
-                </DataTemplate>
-              </ItemsControl.ItemTemplate>
-            </ItemsControl>
-          </ScrollViewer>
-
-          <TextBlock Text="{Binding EmptyHint}"
-                     IsVisible="{Binding IsEmptyTab}"
-                     FontSize="13"
-                     Opacity="0.55"
-                     TextWrapping="Wrap"
-                     MaxWidth="620"
-                     Margin="40"
-                     HorizontalAlignment="Center"
-                     VerticalAlignment="Center"/>
-        </Grid>
-      </Border>
-    </Grid>
-
-    <!-- ================= 运行态 ================= -->
-    <Grid RowDefinitions="Auto,*,Auto"
-          HorizontalAlignment="Stretch"
-          IsVisible="{Binding Source={x:Static service:ProxyService.Current},Path=ProxyStatus,Mode=OneWay}">
-      <StackPanel Grid.Row="0" HorizontalAlignment="Center" Margin="0 24 0 0" Spacing="10">
-        <StackPanel Orientation="Horizontal">
-          <TextBlock Text="已加速" FontSize="26" VerticalAlignment="Center"/>
-          <TextBlock FontSize="26"
-                     Margin="8,0,0,0"
-                     Text="{Binding AccelerateTime,Source={x:Static service:ProxyService.Current},StringFormat= {}{0:hh\\:mm\\:ss}}"
-                     VerticalAlignment="Center"/>
-        </StackPanel>
-        <WrapPanel HorizontalAlignment="Center">
-          <TextBlock Text="当前加速模式：" FontSize="14"/>
-          <TextBlock Text="系统代理" FontSize="14"
-                     IsVisible="{Binding Source={x:Static ms:ProxySettings.EnableWindowsProxy},Path=Value}"/>
-          <TextBlock Text="本地加速(Hosts)" FontSize="14"
-                     IsVisible="{Binding Source={x:Static ms:ProxySettings.EnableWindowsProxy},Path=!Value}"/>
-        </WrapPanel>
-      </StackPanel>
-
-      <StackPanel Grid.Row="1" Orientation="Horizontal" HorizontalAlignment="Center" Spacing="30" Margin="0 20">
-        <Border Background="{DynamicResource ThemeBrushKey}" Padding="14" CornerRadius="8"
-                BorderThickness="1" BorderBrush="#1F808080">
-          <DockPanel MinWidth="320">
-            <TextBlock Text="已启用的加速项目" FontSize="15" Margin="0 0 0 10" DockPanel.Dock="Top"/>
-            <ScrollViewer MaxHeight="300">
-              <ItemsControl Items="{ReflectionBinding EnableProxyDomains,Source={x:Static service:ProxyService.Current}}">
-                <ItemsControl.ItemTemplate>
-                  <DataTemplate>
-                    <StackPanel Margin="4,6">
-                      <TextBlock Text="{Binding Name}" FontSize="13"/>
-                      <TextBlock Text="{Binding DomainsText}" FontSize="11" Opacity="0.45"/>
-                    </StackPanel>
-                  </DataTemplate>
-                </ItemsControl.ItemTemplate>
-              </ItemsControl>
-            </ScrollViewer>
-          </DockPanel>
-        </Border>
-
-        <Border Background="{DynamicResource ThemeBrushKey}" Padding="14" CornerRadius="8"
-                BorderThickness="1" BorderBrush="#1F808080"
-                IsVisible="{Binding Source={x:Static service:ProxyService.Current},Path=IsEnableScript}">
-          <DockPanel MinWidth="300">
-            <TextBlock Text="已启用的脚本" FontSize="15" Margin="0 0 0 10" DockPanel.Dock="Top"/>
-            <ScrollViewer MaxHeight="300">
-              <ItemsControl Items="{ReflectionBinding EnableProxyScripts,Source={x:Static service:ProxyService.Current}}">
-                <ItemsControl.ItemTemplate>
-                  <DataTemplate>
-                    <StackPanel Margin="4,6">
-                      <TextBlock Text="{Binding Name}" FontSize="13"/>
-                      <TextBlock Text="{Binding Version}" FontSize="11" Opacity="0.45"/>
-                    </StackPanel>
-                  </DataTemplate>
-                </ItemsControl.ItemTemplate>
-              </ItemsControl>
-            </ScrollViewer>
-          </DockPanel>
-        </Border>
-      </StackPanel>
-
-      <StackPanel Grid.Row="2" Margin="20 0 20 40">
-        <Button Classes="action"
-                Content="停止加速"
-                HorizontalAlignment="Center"
-                HorizontalContentAlignment="Center"
-                VerticalContentAlignment="Center"
-                Width="250" Height="40"
-                FontSize="15"
-                Command="{Binding StartProxyButton_Click}"
-                CommandParameter="False"/>
-      </StackPanel>
-    </Grid>
-  </Panel>
+        <TextBlock Grid.Row="1"
+                   Text="未读取到加速分组，请检查程序目录下的 rules.json 与 groups.json。"
+                   IsVisible="{Binding IsEmpty}"
+                   FontSize="13" Opacity="0.55" TextWrapping="Wrap"
+                   Margin="30" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+      </Grid>
+    </Border>
+  </Grid>
 </UserControl>

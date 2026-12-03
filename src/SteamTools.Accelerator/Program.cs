@@ -157,7 +157,7 @@ namespace SteamTools.Accelerator
 
         private static void PrintUsage()
         {
-            Console.WriteLine("SteamTools 网络加速器（独立版）");
+            Console.WriteLine("网络加速器（独立版）");
             Console.WriteLine();
             Console.WriteLine("用法：");
             Console.WriteLine("  SteamTools.Accelerator [run|check] [--config <path>] [--mode system|hosts]");

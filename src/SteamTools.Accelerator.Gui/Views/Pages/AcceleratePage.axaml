@@ -1,0 +1,97 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:System.Application.UI.ViewModels"
+             xmlns:acc="using:System.Application.UI.Views.Pages.Accelerate"
+             xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+             xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+             x:Name="u"
+             x:DataType="vm:AcceleratePageViewModel"
+             x:CompileBindings="False"
+             mc:Ignorable="d" d:DesignWidth="1160" d:DesignHeight="700"
+             x:Class="System.Application.UI.Views.Pages.AcceleratePage">
+
+  <UserControl.Styles>
+    <!-- 标签页按钮：无边框文本，选中态由下方 2px 指示条表达 -->
+    <Style Selector="Button.tab">
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="BorderThickness" Value="0"/>
+      <Setter Property="Padding" Value="0"/>
+      <Setter Property="MinWidth" Value="0"/>
+      <Setter Property="MinHeight" Value="0"/>
+      <Setter Property="FontSize" Value="14"/>
+      <Setter Property="Foreground" Value="{DynamicResource HighlightForegroundBrushKey}"/>
+    </Style>
+    <Style Selector="Button.tab /template/ ContentPresenter">
+      <Setter Property="Background" Value="Transparent"/>
+    </Style>
+  </UserControl.Styles>
+
+  <Grid RowDefinitions="Auto,Auto,*">
+
+    <!-- ================= 标题区 ================= -->
+    <Border Grid.Row="0" Padding="26,20,26,12">
+      <Grid ColumnDefinitions="Auto,*,Auto">
+        <Border Grid.Column="0"
+                Width="48" Height="48"
+                CornerRadius="12"
+                Background="#3B82F6"
+                VerticalAlignment="Top">
+          <TextBlock Text="⇄" FontSize="24" Foreground="White"
+                     HorizontalAlignment="Center" VerticalAlignment="Center"/>
+        </Border>
+
+        <StackPanel Grid.Column="1" Margin="14,0,0,0" VerticalAlignment="Center" Spacing="3">
+          <TextBlock Text="加速" FontSize="26" FontWeight="Bold"/>
+          <TextBlock Text="加速日志、流量统计、网络检测与加速服务管理"
+                     FontSize="12" Opacity="0.55"/>
+        </StackPanel>
+      </Grid>
+    </Border>
+
+    <!-- ================= 标签页 ================= -->
+    <Border Grid.Row="1" Padding="26,4,26,0" BorderThickness="0,0,0,1" BorderBrush="#1F808080">
+      <StackPanel Orientation="Horizontal" Spacing="26">
+        <Button Classes="tab" Command="{Binding SelectTabCommand}" CommandParameter="0">
+          <StackPanel Spacing="9">
+            <TextBlock Text="加速日志" FontSize="14"/>
+            <Border Height="2" CornerRadius="1" Background="#0EA5A5" IsVisible="{Binding IsLogTab}"/>
+          </StackPanel>
+        </Button>
+        <Button Classes="tab" Command="{Binding SelectTabCommand}" CommandParameter="1">
+          <StackPanel Spacing="9">
+            <TextBlock Text="流量统计" FontSize="14"/>
+            <Border Height="2" CornerRadius="1" Background="#0EA5A5" IsVisible="{Binding IsTrafficTab}"/>
+          </StackPanel>
+        </Button>
+        <Button Classes="tab" Command="{Binding SelectTabCommand}" CommandParameter="2">
+          <StackPanel Spacing="9">
+            <TextBlock Text="网络检测" FontSize="14"/>
+            <Border Height="2" CornerRadius="1" Background="#0EA5A5" IsVisible="{Binding IsNetworkTab}"/>
+          </StackPanel>
+        </Button>
+        <Button Classes="tab" Command="{Binding SelectTabCommand}" CommandParameter="3">
+          <StackPanel Spacing="9">
+            <TextBlock Text="加速服务" FontSize="14"/>
+            <Border Height="2" CornerRadius="1" Background="#0EA5A5" IsVisible="{Binding IsServiceTab}"/>
+          </StackPanel>
+        </Button>
+      </StackPanel>
+    </Border>
+
+    <!-- ================= 四个标签页内容 ================= -->
+    <Grid Grid.Row="2">
+      <Panel IsVisible="{Binding IsLogTab}">
+        <acc:Accelerate_LogPage DataContext="{Binding Log}"/>
+      </Panel>
+      <Panel IsVisible="{Binding IsTrafficTab}">
+        <acc:Accelerate_TrafficPage DataContext="{Binding Traffic}"/>
+      </Panel>
+      <Panel IsVisible="{Binding IsNetworkTab}">
+        <acc:Accelerate_NetworkTestPage DataContext="{Binding NetworkTest}"/>
+      </Panel>
+      <Panel IsVisible="{Binding IsServiceTab}">
+        <acc:Accelerate_ServicePage DataContext="{Binding Service}"/>
+      </Panel>
+    </Grid>
+  </Grid>
+</UserControl>
