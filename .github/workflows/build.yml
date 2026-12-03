@@ -35,6 +35,9 @@ env:
   DOTNET_VERSION: '8.0.x'
   CONFIGURATION: Release
   RID: win-x64
+  GUI_PROJECT: src/GHA.Gui/GHA.csproj
+  PUBLISH_DIR: publish/win-x64
+  ARTIFACT_NAME: gha-win-x64
   DOTNET_NOLOGO: 'true'
   DOTNET_CLI_TELEMETRY_OPTOUT: 'true'
   DOTNET_SKIP_FIRST_TIME_EXPERIENCE: 'true'
@@ -49,7 +52,7 @@ jobs:
       - name: 检出代码
         uses: actions/checkout@v4
 
-      # 项目为 net8.0，GUI 使用 Avalonia 0.10.12；runner 自带的 SDK 版本不保证，
+      # 项目为 net8.0，界面使用 Avalonia 0.10.12；runner 自带的 SDK 版本不保证，
       # 这里显式指定 8.0.x，避免未来 windows-latest 镜像默认切到更高版本导致行为漂移。
       - name: 安装 .NET SDK
         uses: actions/setup-dotnet@v4
@@ -69,33 +72,21 @@ jobs:
       - name: 显示 SDK 版本
         run: dotnet --info
 
-      # 解决方案共 4 个项目：SteamTools.Accelerator、SteamTools.Accelerator.Gui、
-      # Titanium.Web.Proxy、FluentAvalonia（分叉源码，通过 ProjectReference 引入）
+      # 解决方案共 4 个项目：GHA（核心库）、GHA.Gui（唯一产物）、
+      # Titanium.Web.Proxy、FluentAvalonia（分叉源码，通过 ProjectReference 引入）。
       - name: 还原依赖
-        run: dotnet restore SteamTools.Accelerator.sln
+        run: dotnet restore GHA.sln
 
       - name: 编译
-        run: dotnet build SteamTools.Accelerator.sln -c ${{ env.CONFIGURATION }} --no-restore
+        run: dotnet build GHA.sln -c ${{ env.CONFIGURATION }} --no-restore
 
       # 单文件 + 自包含 + 压缩：与本地已验证的发布参数保持一致。
-      # 配置与规则文件（appsettings.json / rules.json / groups.json / scripts）由 csproj 的
-      # None/CopyToOutputDirectory 复制，不属于单文件包，因此会与 exe 并列存在。
-      - name: 发布控制台版
-        run: >
-          dotnet publish src/SteamTools.Accelerator/SteamTools.Accelerator.csproj
-          -c ${{ env.CONFIGURATION }}
-          -r ${{ env.RID }}
-          --self-contained true
-          -p:PublishSingleFile=true
-          -p:IncludeNativeLibrariesForSelfExtract=true
-          -p:EnableCompressionInSingleFile=true
-          -p:DebugType=None
-          -p:DebugSymbols=false
-          -o publish/win-x64
-
+      # 只发布界面版：核心库 GHA.Core 由 ProjectReference 链接进同一个单文件，
+      # 不再单独产出控制台程序。appsettings.json / rules.json / groups.json
+      # 由 csproj 的 None + CopyToOutputDirectory 复制，会与 GHA.exe 并列存在。
       - name: 发布图形界面版
         run: >
-          dotnet publish src/SteamTools.Accelerator.Gui/SteamTools.Accelerator.Gui.csproj
+          dotnet publish ${{ env.GUI_PROJECT }}
           -c ${{ env.CONFIGURATION }}
           -r ${{ env.RID }}
           --self-contained true
@@ -104,43 +95,38 @@ jobs:
           -p:EnableCompressionInSingleFile=true
           -p:DebugType=None
           -p:DebugSymbols=false
-          -o publish/win-x64-gui
+          -o ${{ env.PUBLISH_DIR }}
 
-      # 产物缺失时直接失败，避免把空包传上去。rules.json 是程序运行的必需文件，
+      # 产物缺失时直接失败，避免把空包传上去。rules.json / groups.json 是程序运行的必需文件，
       # 一旦打包遗漏，程序能启动但没有任何加速条目，属于必须在 CI 拦住的问题。
       - name: 校验产物
         shell: pwsh
         run: |
           $expected = @(
-            'publish/win-x64/SteamTools.Accelerator.exe',
-            'publish/win-x64/rules.json',
-            'publish/win-x64/scripts',
-            'publish/win-x64-gui/SteamTools.Accelerator.Gui.exe',
-            'publish/win-x64-gui/rules.json',
-            'publish/win-x64-gui/scripts'
+            '${{ env.PUBLISH_DIR }}/GHA.exe',
+            '${{ env.PUBLISH_DIR }}/rules.json',
+            '${{ env.PUBLISH_DIR }}/groups.json',
+            '${{ env.PUBLISH_DIR }}/appsettings.json'
           )
           foreach ($path in $expected) {
             if (-not (Test-Path $path)) {
               throw "缺少产物：$path"
             }
           }
-          Get-ChildItem publish/win-x64, publish/win-x64-gui -Force |
-            Select-Object FullName, @{ n = 'MB'; e = { [math]::Round($_.Length / 1MB, 2) } } |
+          Get-ChildItem '${{ env.PUBLISH_DIR }}' -Force |
+            Select-Object Name, @{ n = 'MB'; e = { [math]::Round($_.Length / 1MB, 2) } } |
             Format-Table -AutoSize
 
       - name: 打包 zip
         shell: pwsh
         run: |
-          Compress-Archive -Path 'publish/win-x64/*' -DestinationPath 'publish/SteamTools.Accelerator-win-x64.zip' -Force
-          Compress-Archive -Path 'publish/win-x64-gui/*' -DestinationPath 'publish/SteamTools.Accelerator.Gui-win-x64.zip' -Force
+          Compress-Archive -Path '${{ env.PUBLISH_DIR }}/*' -DestinationPath 'publish/GHA-win-x64.zip' -Force
 
       - name: 上传产物
         uses: actions/upload-artifact@v4
         with:
-          name: steamtools-accelerator-win-x64
-          path: |
-            publish/SteamTools.Accelerator-win-x64.zip
-            publish/SteamTools.Accelerator.Gui-win-x64.zip
+          name: ${{ env.ARTIFACT_NAME }}
+          path: publish/GHA-win-x64.zip
           if-no-files-found: error
           retention-days: 30
 
@@ -157,7 +143,7 @@ jobs:
       - name: 下载构建产物
         uses: actions/download-artifact@v4
         with:
-          name: steamtools-accelerator-win-x64
+          name: gha-win-x64
           path: dist
 
       - name: 创建 GitHub Release

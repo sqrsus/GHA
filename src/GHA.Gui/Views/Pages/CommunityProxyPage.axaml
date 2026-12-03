@@ -1,0 +1,145 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:GHA.UI.ViewModels"
+             xmlns:acc="using:GHA.UI.Views.Pages.Accelerate"
+             xmlns:service="using:GHA.UI.Services"
+             xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+             xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+             x:Name="u"
+             x:DataType="vm:CommunityProxyPageViewModel"
+             x:CompileBindings="False"
+             mc:Ignorable="d" d:DesignWidth="1160" d:DesignHeight="760"
+             x:Class="GHA.UI.Views.Pages.CommunityProxyPage">
+
+  <UserControl.Styles>
+    <!-- 标签页按钮：无边框文本，选中态由下方 2px 指示条表达 -->
+    <Style Selector="Button.tab">
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="BorderThickness" Value="0"/>
+      <Setter Property="Padding" Value="0"/>
+      <Setter Property="MinWidth" Value="0"/>
+      <Setter Property="MinHeight" Value="0"/>
+      <Setter Property="FontSize" Value="14"/>
+      <Setter Property="Foreground" Value="{DynamicResource HighlightForegroundBrushKey}"/>
+    </Style>
+    <Style Selector="Button.tab /template/ ContentPresenter">
+      <Setter Property="Background" Value="Transparent"/>
+    </Style>
+  </UserControl.Styles>
+
+  <Grid RowDefinitions="Auto,Auto,*">
+
+    <!-- ================= 标题区 ================= -->
+    <Border Grid.Row="0"
+            Padding="26,18,26,12"
+            BorderThickness="0,0,0,1"
+            BorderBrush="#1F808080">
+      <Grid ColumnDefinitions="Auto,*,Auto">
+        <Border Grid.Column="0"
+                Width="48" Height="48"
+                CornerRadius="12"
+                Background="#0EA5A5"
+                VerticalAlignment="Top">
+          <TextBlock Text="⚡" FontSize="24" Foreground="White"
+                     HorizontalAlignment="Center" VerticalAlignment="Center"/>
+        </Border>
+
+        <StackPanel Grid.Column="1" Margin="14,0,0,0" VerticalAlignment="Center" Spacing="3">
+          <StackPanel Orientation="Horizontal" Spacing="10">
+            <TextBlock Text="网络加速" FontSize="24" FontWeight="Bold" VerticalAlignment="Center"/>
+            <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center" Margin="2,0,0,0">
+              <Border Width="8" Height="8" CornerRadius="4" Background="{Binding StatusBrush}"
+                      VerticalAlignment="Center"/>
+              <TextBlock Text="{Binding StatusText}" FontSize="12" Opacity="0.65" VerticalAlignment="Center"/>
+            </StackPanel>
+          </StackPanel>
+          <TextBlock Text="按域名规则接管连接，为常用平台与网站提供访问加速"
+                     FontSize="12" Opacity="0.55"/>
+        </StackPanel>
+
+        <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Top">
+          <Button Classes="action"
+                  Content="一键加速"
+                  MinWidth="110" Height="36"
+                  HorizontalContentAlignment="Center"
+                  VerticalContentAlignment="Center"
+                  IsVisible="{Binding IsStopped}"
+                  Command="{Binding OneKeyAccelerateCommand}"/>
+          <Button Content="停止加速" Height="36" Padding="14,0"
+                  VerticalContentAlignment="Center"
+                  IsVisible="{Binding IsRunning}"
+                  Command="{Binding StartProxyButton_Click}"
+                  CommandParameter="False"/>
+          <Button Content="刷新" Height="36" Padding="14,0"
+                  VerticalContentAlignment="Center"
+                  Command="{Binding RefreshCommand}"/>
+          <Button Content="加速设置" Height="36" Padding="14,0"
+                  VerticalContentAlignment="Center"
+                  Command="{Binding ProxySettingsCommand}"/>
+          <Button Content="⋯" Height="36" Width="36" Padding="0"
+                  HorizontalContentAlignment="Center"
+                  VerticalContentAlignment="Center">
+            <Button.Flyout>
+              <MenuFlyout Placement="BottomEdgeAlignedRight">
+                <MenuItem Header="切换为系统代理模式" Command="{Binding UseSystemProxyCommand}"/>
+                <MenuItem Header="切换为 Hosts 本地加速模式" Command="{Binding UseHostsModeCommand}"/>
+                <MenuItem Header="安装证书" Command="{Binding SetupCertificateCommand}"/>
+                <MenuItem Header="删除证书" Command="{Binding DeleteCertificateCommand}"/>
+                <MenuItem Header="打开证书目录" Command="{Binding OpenCertificateDirCommand}"/>
+                <MenuItem Header="编辑 hosts" Command="{Binding EditHostsFileCommand}"/>
+                <MenuItem Header="打开 hosts 目录" Command="{Binding OpenHostsDirCommand}"/>
+                <MenuItem Header="重置 hosts" Command="{Binding ResetHostsFileCommand}"/>
+              </MenuFlyout>
+            </Button.Flyout>
+          </Button>
+        </StackPanel>
+      </Grid>
+    </Border>
+
+    <!-- ================= 标签页（加速服务 / 加速日志 / 流量统计 / 网络检测） ================= -->
+    <Border Grid.Row="1" Padding="26,6,26,0" BorderThickness="0,0,0,1" BorderBrush="#1F808080">
+      <StackPanel Orientation="Horizontal" Spacing="26">
+        <Button Classes="tab" Command="{Binding SelectTabCommand}" CommandParameter="0">
+          <StackPanel Spacing="9">
+            <TextBlock Text="加速服务" FontSize="14"/>
+            <Border Height="2" CornerRadius="1" Background="#0EA5A5" IsVisible="{Binding IsServiceTab}"/>
+          </StackPanel>
+        </Button>
+        <Button Classes="tab" Command="{Binding SelectTabCommand}" CommandParameter="1">
+          <StackPanel Spacing="9">
+            <TextBlock Text="加速日志" FontSize="14"/>
+            <Border Height="2" CornerRadius="1" Background="#0EA5A5" IsVisible="{Binding IsLogTab}"/>
+          </StackPanel>
+        </Button>
+        <Button Classes="tab" Command="{Binding SelectTabCommand}" CommandParameter="2">
+          <StackPanel Spacing="9">
+            <TextBlock Text="流量统计" FontSize="14"/>
+            <Border Height="2" CornerRadius="1" Background="#0EA5A5" IsVisible="{Binding IsTrafficTab}"/>
+          </StackPanel>
+        </Button>
+        <Button Classes="tab" Command="{Binding SelectTabCommand}" CommandParameter="3">
+          <StackPanel Spacing="9">
+            <TextBlock Text="网络检测" FontSize="14"/>
+            <Border Height="2" CornerRadius="1" Background="#0EA5A5" IsVisible="{Binding IsNetworkTab}"/>
+          </StackPanel>
+        </Button>
+      </StackPanel>
+    </Border>
+
+    <!-- ================= 标签页内容 ================= -->
+    <Grid Grid.Row="2">
+      <Panel IsVisible="{Binding IsServiceTab}">
+        <acc:Accelerate_ServicePage DataContext="{Binding Service}"/>
+      </Panel>
+      <Panel IsVisible="{Binding IsLogTab}">
+        <acc:Accelerate_LogPage DataContext="{Binding Log}"/>
+      </Panel>
+      <Panel IsVisible="{Binding IsTrafficTab}">
+        <acc:Accelerate_TrafficPage DataContext="{Binding Traffic}"/>
+      </Panel>
+      <Panel IsVisible="{Binding IsNetworkTab}">
+        <acc:Accelerate_NetworkTestPage DataContext="{Binding NetworkTest}"/>
+      </Panel>
+    </Grid>
+  </Grid>
+</UserControl>

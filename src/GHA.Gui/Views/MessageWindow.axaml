@@ -1,0 +1,13 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="GHA.Gui.MessageWindow"
+        Width="440" SizeToContent="Height" CanResize="False"
+        Background="#FF232323" WindowStartupLocation="CenterOwner"
+        Title="提示">
+  <StackPanel Margin="24" Spacing="18">
+    <TextBlock x:Name="Body" TextWrapping="Wrap" FontSize="14" Foreground="#FFE6E6E6" />
+    <Button Classes="action" Content="确定" Width="120" MinHeight="34"
+            HorizontalAlignment="Right" HorizontalContentAlignment="Center"
+            VerticalContentAlignment="Center" Click="OnOk" />
+  </StackPanel>
+</Window>

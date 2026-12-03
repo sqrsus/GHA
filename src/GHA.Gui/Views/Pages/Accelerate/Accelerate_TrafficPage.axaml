@@ -1,0 +1,98 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:GHA.UI.ViewModels"
+             x:Name="u"
+             x:DataType="vm:AccelerateTrafficViewModel"
+             x:CompileBindings="False"
+             x:Class="GHA.UI.Views.Pages.Accelerate.Accelerate_TrafficPage">
+
+  <Grid Margin="26,14,26,20" RowDefinitions="Auto,Auto,*">
+
+    <StackPanel Grid.Row="0" Spacing="4" Margin="0,0,0,12">
+      <TextBlock Text="{Binding StatusText}" FontSize="13" Opacity="0.75"/>
+      <TextBlock Text="{Binding BytesHint}" FontSize="11" Opacity="0.45" TextWrapping="Wrap"/>
+    </StackPanel>
+
+    <Grid Grid.Row="1" ColumnDefinitions="*,*,*,*,*,*" Margin="0,0,0,14">
+      <Border Grid.Column="0" Margin="0,0,10,0" Padding="14,12" CornerRadius="8"
+              Background="{DynamicResource ThemeBrushKey}" BorderThickness="1" BorderBrush="#1F808080">
+        <StackPanel Spacing="4">
+          <TextBlock Text="活动连接" FontSize="11" Opacity="0.5"/>
+          <TextBlock Text="{Binding ActiveConnections}" FontSize="22" FontWeight="Bold" Foreground="#0EA5A5"/>
+        </StackPanel>
+      </Border>
+      <Border Grid.Column="1" Margin="0,0,10,0" Padding="14,12" CornerRadius="8"
+              Background="{DynamicResource ThemeBrushKey}" BorderThickness="1" BorderBrush="#1F808080">
+        <StackPanel Spacing="4">
+          <TextBlock Text="累计连接" FontSize="11" Opacity="0.5"/>
+          <TextBlock Text="{Binding TotalConnections}" FontSize="22" FontWeight="Bold"/>
+        </StackPanel>
+      </Border>
+      <Border Grid.Column="2" Margin="0,0,10,0" Padding="14,12" CornerRadius="8"
+              Background="{DynamicResource ThemeBrushKey}" BorderThickness="1" BorderBrush="#1F808080">
+        <StackPanel Spacing="4">
+          <TextBlock Text="隧道连接" FontSize="11" Opacity="0.5"/>
+          <TextBlock Text="{Binding TunnelConnections}" FontSize="22" FontWeight="Bold"/>
+        </StackPanel>
+      </Border>
+      <Border Grid.Column="3" Margin="0,0,10,0" Padding="14,12" CornerRadius="8"
+              Background="{DynamicResource ThemeBrushKey}" BorderThickness="1" BorderBrush="#1F808080">
+        <StackPanel Spacing="4">
+          <TextBlock Text="请求数" FontSize="11" Opacity="0.5"/>
+          <TextBlock Text="{Binding Requests}" FontSize="22" FontWeight="Bold"/>
+        </StackPanel>
+      </Border>
+      <Border Grid.Column="4" Margin="0,0,10,0" Padding="14,12" CornerRadius="8"
+              Background="{DynamicResource ThemeBrushKey}" BorderThickness="1" BorderBrush="#1F808080">
+        <StackPanel Spacing="4">
+          <TextBlock Text="上传" FontSize="11" Opacity="0.5"/>
+          <TextBlock Text="{Binding UploadText}" FontSize="18" FontWeight="Bold"/>
+        </StackPanel>
+      </Border>
+      <Border Grid.Column="5" Padding="14,12" CornerRadius="8"
+              Background="{DynamicResource ThemeBrushKey}" BorderThickness="1" BorderBrush="#1F808080">
+        <StackPanel Spacing="4">
+          <TextBlock Text="下载" FontSize="11" Opacity="0.5"/>
+          <TextBlock Text="{Binding DownloadText}" FontSize="18" FontWeight="Bold"/>
+        </StackPanel>
+      </Border>
+    </Grid>
+
+    <Border Grid.Row="2"
+            CornerRadius="8"
+            Background="{DynamicResource ThemeBrushKey}"
+            BorderThickness="1"
+            BorderBrush="#1F808080"
+            ClipToBounds="True">
+      <Grid RowDefinitions="Auto,*">
+        <Grid Grid.Row="0" ColumnDefinitions="*,Auto" Margin="18,12,18,8">
+          <TextBlock Text="命中域名 Top 10" FontSize="15" FontWeight="SemiBold"/>
+          <TextBlock Grid.Column="1" Text="按连接 / 请求次数" FontSize="11" Opacity="0.45"
+                     VerticalAlignment="Center"/>
+        </Grid>
+
+        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+          <ItemsControl Items="{Binding TopHosts}">
+            <ItemsControl.ItemTemplate>
+              <DataTemplate>
+                <Border BorderThickness="0,1,0,0" BorderBrush="#14808080" Padding="18,0">
+                  <Grid ColumnDefinitions="*,Auto" Height="40">
+                    <TextBlock Text="{Binding Host}" FontSize="13" VerticalAlignment="Center"
+                               TextTrimming="CharacterEllipsis"/>
+                    <TextBlock Grid.Column="1" Text="{Binding Count}" FontSize="12" Opacity="0.55"
+                               VerticalAlignment="Center"/>
+                  </Grid>
+                </Border>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+        </ScrollViewer>
+
+        <TextBlock Grid.Row="1" Text="暂无流量记录。启动加速后，代理接管的连接会在此按域名汇总。"
+                   IsVisible="{Binding !HasHosts}"
+                   FontSize="13" Opacity="0.5" TextWrapping="Wrap"
+                   Margin="30" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+      </Grid>
+    </Border>
+  </Grid>
+</UserControl>

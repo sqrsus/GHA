@@ -1,0 +1,13 @@
+<Application xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:sty="using:FluentAvalonia.Styling"
+             x:Class="GHA.Gui.App">
+  <Application.Styles>
+    <sty:FluentAvaloniaTheme RequestedTheme="Dark" DefaultToUserTheme="False" GetUserAccentColor="False" UseSegoeUIOnWindows="True" />
+
+    <!-- 原版主题色与控件样式，自原项目 Application/UI/Styles 原样移植 -->
+    <StyleInclude Source="/Styles/ThemeAccent.xaml" />
+    <StyleInclude Source="/Styles/ThemeDark.xaml" />
+    <StyleInclude Source="/Styles/Controls.xaml" />
+  </Application.Styles>
+</Application>

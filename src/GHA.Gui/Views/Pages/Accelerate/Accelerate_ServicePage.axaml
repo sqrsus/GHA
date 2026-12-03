@@ -1,0 +1,238 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:GHA.UI.ViewModels"
+             xmlns:controls="using:GHA.UI.Views.Controls"
+             xmlns:services="using:GHA.UI.Services"
+             xmlns:ms="using:GHA.UI.Settings"
+             x:Name="u"
+             x:DataType="vm:AccelerateServiceViewModel"
+             x:CompileBindings="False"
+             x:Class="GHA.UI.Views.Pages.Accelerate.Accelerate_ServicePage">
+
+  <UserControl.Styles>
+    <Style Selector="TextBlock.hint">
+      <Setter Property="FontSize" Value="11"/>
+      <Setter Property="Opacity" Value="0.45"/>
+    </Style>
+  </UserControl.Styles>
+
+  <Panel>
+    <!-- ================= 未启动：分组主从列表（对齐原版平台加速标签页） ================= -->
+    <Grid IsVisible="{Binding IsConfigVisible}" RowDefinitions="Auto,*" Margin="26,16,26,20">
+
+      <Grid Grid.Row="0" ColumnDefinitions="*,Auto" Margin="0,0,0,12">
+        <StackPanel Spacing="4" VerticalAlignment="Center">
+          <TextBlock Text="加速服务项目" FontSize="15" FontWeight="SemiBold"/>
+          <TextBlock Text="{Binding EnabledSummary}" FontSize="12" Opacity="0.5"/>
+        </StackPanel>
+        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8">
+          <Button Content="全选" Height="30" Padding="14,0" VerticalContentAlignment="Center"
+                  Command="{Binding EnableAllCommand}"/>
+          <Button Content="全不选" Height="30" Padding="14,0" VerticalContentAlignment="Center"
+                  Command="{Binding DisableAllCommand}"/>
+          <Button Content="刷新" Height="30" Padding="14,0" VerticalContentAlignment="Center"
+                  Command="{Binding RefreshCommand}"/>
+          <Button Content="加速设置" Height="30" Padding="14,0" VerticalContentAlignment="Center"
+                  Command="{Binding ProxySettingsCommand}"/>
+        </StackPanel>
+      </Grid>
+
+      <Grid Grid.Row="1" ColumnDefinitions="320,*">
+        <!-- 左：分组列表 -->
+        <Border Grid.Column="0"
+                Margin="0,0,10,0"
+                CornerRadius="8"
+                Background="{DynamicResource ThemeBrushKey}"
+                BorderThickness="1"
+                BorderBrush="#1F808080"
+                ClipToBounds="True">
+          <ListBox Classes="metro"
+                   Items="{Binding Groups}"
+                   SelectedItem="{Binding SelectGroup,Mode=TwoWay}"
+                   ScrollViewer.VerticalScrollBarVisibility="Auto"
+                   AutoScrollToSelectedItem="True"
+                   Background="Transparent">
+            <ListBox.ItemTemplate>
+              <DataTemplate>
+                <StackPanel Orientation="Horizontal" Margin="16,14">
+                  <CheckBox Classes="onlyCheckBox"
+                            IsChecked="{Binding ThreeStateEnable,Mode=TwoWay}"
+                            Margin="0,0,14,0"
+                            VerticalAlignment="Center"/>
+                  <Border Width="30" Height="30"
+                          CornerRadius="8"
+                          Background="{Binding IconBrush}"
+                          VerticalAlignment="Center">
+                    <TextBlock Text="{Binding IconGlyph}"
+                               Foreground="White"
+                               FontSize="13"
+                               FontWeight="Bold"
+                               HorizontalAlignment="Center"
+                               VerticalAlignment="Center"/>
+                  </Border>
+                  <StackPanel Margin="12,0,0,0" VerticalAlignment="Center" Spacing="2">
+                    <controls:ScrollingTextBlock Text="{Binding Name}"
+                                                 FontSize="14"
+                                                 Foreground="{DynamicResource HighlightForegroundBrushKey}"/>
+                    <TextBlock Text="{Binding Summary}" Classes="hint"/>
+                  </StackPanel>
+                </StackPanel>
+              </DataTemplate>
+            </ListBox.ItemTemplate>
+          </ListBox>
+        </Border>
+
+        <!-- 右：选中分组的条目 -->
+        <Border Grid.Column="1"
+                CornerRadius="8"
+                Background="{DynamicResource ThemeBrushKey}"
+                BorderThickness="1"
+                BorderBrush="#1F808080"
+                ClipToBounds="True">
+          <DockPanel Margin="20,0">
+            <DockPanel DockPanel.Dock="Top" Margin="0,14,0,10">
+              <CheckBox Content="全选"
+                        IsChecked="{Binding SelectGroup.ThreeStateEnable,Mode=TwoWay}"
+                        VerticalAlignment="Center"/>
+              <TextBlock Text="{Binding SelectGroup.Name}"
+                         FontSize="18"
+                         HorizontalAlignment="Right"
+                         VerticalAlignment="Center"
+                         Foreground="{DynamicResource HighlightForegroundBrushKey}"/>
+            </DockPanel>
+
+            <ScrollViewer HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+              <ItemsControl Items="{Binding SelectGroup.ObservableItems}">
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate>
+                    <Border BorderThickness="0,0,0,1" BorderBrush="#14808080" Padding="0,0,0,2">
+                      <Grid ColumnDefinitions="Auto,*,Auto" Margin="0,10,0,10">
+                        <CheckBox Grid.Column="0"
+                                  IsChecked="{Binding Enable,Mode=TwoWay}"
+                                  VerticalAlignment="Center">
+                          <TextBlock Text="{Binding Name}" FontSize="13"/>
+                        </CheckBox>
+                        <TextBlock Grid.Column="1"
+                                   Text="{Binding DomainsText}"
+                                   Classes="hint"
+                                   Margin="16,0"
+                                   TextTrimming="CharacterEllipsis"
+                                   HorizontalAlignment="Right"
+                                   VerticalAlignment="Center"/>
+                        <TextBlock Grid.Column="2"
+                                   Text="{Binding TargetText}"
+                                   Classes="hint"
+                                   Width="190"
+                                   TextTrimming="CharacterEllipsis"
+                                   HorizontalAlignment="Right"
+                                   VerticalAlignment="Center"/>
+                      </Grid>
+                    </Border>
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
+            </ScrollViewer>
+          </DockPanel>
+        </Border>
+      </Grid>
+
+      <TextBlock Grid.Row="1"
+                 Text="未读取到加速服务项目，请检查程序目录下的 rules.json 与 groups.json。"
+                 IsVisible="{Binding IsEmpty}"
+                 FontSize="13" Opacity="0.55" TextWrapping="Wrap"
+                 MaxWidth="620" Margin="40"
+                 HorizontalAlignment="Center" VerticalAlignment="Center"/>
+    </Grid>
+
+    <!-- ================= 已启动：运行态面板 ================= -->
+    <Grid IsVisible="{Binding IsRunningVisible}" RowDefinitions="Auto,*,Auto" Margin="26,8,26,20">
+
+      <StackPanel Grid.Row="0" HorizontalAlignment="Center" Spacing="8" Margin="0,14,0,0">
+        <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+          <TextBlock Text="已加速" FontSize="24" VerticalAlignment="Center"/>
+          <TextBlock FontSize="24"
+                     Margin="8,0,0,0"
+                     VerticalAlignment="Center"
+                     Text="{Binding AccelerateTime,Source={x:Static services:ProxyService.Current},StringFormat= {}{0:hh\\:mm\\:ss}}"/>
+        </StackPanel>
+        <WrapPanel HorizontalAlignment="Center">
+          <TextBlock Text="当前加速模式：" FontSize="13" Opacity="0.6"/>
+          <TextBlock Text="系统代理" FontSize="13"
+                     IsVisible="{Binding Source={x:Static ms:ProxySettings.EnableWindowsProxy},Path=Value}"/>
+          <TextBlock Text="本地加速(Hosts)" FontSize="13"
+                     IsVisible="{Binding Source={x:Static ms:ProxySettings.EnableWindowsProxy},Path=!Value}"/>
+        </WrapPanel>
+      </StackPanel>
+
+      <Grid Grid.Row="1" ColumnDefinitions="*" Margin="0,16,0,0">
+        <!-- 已启用项目 + 连通性 -->
+        <Border Grid.Column="0"
+                CornerRadius="8"
+                Background="{DynamicResource ThemeBrushKey}"
+                BorderThickness="1"
+                BorderBrush="#1F808080"
+                ClipToBounds="True">
+          <Grid RowDefinitions="Auto,*">
+            <Grid Grid.Row="0" ColumnDefinitions="*,Auto" Margin="18,12,18,8">
+              <StackPanel Spacing="3" VerticalAlignment="Center">
+                <TextBlock Text="已启用的加速项目" FontSize="15" FontWeight="SemiBold"/>
+                <TextBlock Text="{Binding TestSummary}" FontSize="11" Opacity="0.5"/>
+              </StackPanel>
+              <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                <Button Content="开始检测" Height="30" Padding="14,0"
+                        VerticalContentAlignment="Center"
+                        IsVisible="{Binding IsTestIdle}"
+                        Command="{Binding TestCommand}"/>
+                <Button Content="检测中…" Height="30" Padding="14,0"
+                        VerticalContentAlignment="Center"
+                        IsVisible="{Binding IsTesting}"
+                        IsEnabled="False"/>
+              </StackPanel>
+            </Grid>
+
+            <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+              <ItemsControl Items="{Binding EnabledItems}">
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate>
+                    <Border BorderThickness="0,1,0,0" BorderBrush="#14808080" Padding="18,0">
+                      <Grid ColumnDefinitions="*,Auto,110" Height="46">
+                        <StackPanel Grid.Column="0" VerticalAlignment="Center" Spacing="2">
+                          <TextBlock Text="{Binding Name}" FontSize="13"/>
+                          <TextBlock Text="{Binding DomainsText}" FontSize="11" Opacity="0.45"
+                                     TextTrimming="CharacterEllipsis"/>
+                        </StackPanel>
+                        <TextBlock Grid.Column="1" Text="{Binding AddressText}" FontSize="11" Opacity="0.5"
+                                   Margin="12,0" VerticalAlignment="Center"/>
+                        <TextBlock Grid.Column="2" Text="{Binding Status}" FontSize="12"
+                                   Foreground="{Binding StatusBrush}"
+                                   HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                      </Grid>
+                    </Border>
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
+            </ScrollViewer>
+
+            <TextBlock Grid.Row="1"
+                       Text="没有已启用的加速项目，停止加速后可在加速服务列表中勾选。"
+                       IsVisible="{Binding IsRunningEmpty}"
+                       FontSize="13" Opacity="0.55" TextWrapping="Wrap"
+                       MaxWidth="520" Margin="40"
+                       HorizontalAlignment="Center" VerticalAlignment="Center"/>
+          </Grid>
+        </Border>
+      </Grid>
+
+      <StackPanel Grid.Row="2" Margin="0,16,0,0">
+        <Button Classes="action"
+                Content="停止加速"
+                HorizontalAlignment="Center"
+                HorizontalContentAlignment="Center"
+                VerticalContentAlignment="Center"
+                Width="250" Height="40"
+                FontSize="15"
+                Command="{Binding StopCommand}"/>
+      </StackPanel>
+    </Grid>
+  </Panel>
+</UserControl>
