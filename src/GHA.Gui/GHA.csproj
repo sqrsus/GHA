@@ -12,6 +12,55 @@
     <AvaloniaUseCompiledBindingsByDefault>false</AvaloniaUseCompiledBindingsByDefault>
   </PropertyGroup>
 
+  <!--
+    ===== 发布体积优化 =====
+    自包含发布会把整个 .NET 运行时包（约 103 MB）全部落进单文件，其中大部分
+    程序集从未被加载（System.Data、System.Private.Xml、Microsoft.VisualBasic…）。
+    下面的设置只在「Release + 指定 RID + 自包含」时生效，普通 build 不受影响。
+
+    为什么是 TrimMode=partial 而不是 full：
+      full 会连 Avalonia / FluentAvalonia 的 XAML 一起裁掉，启动即抛
+      "No precompiled XAML found for avares://FluentAvalonia/Styling/StylesV2/AccentColors.axaml"。
+      partial 只裁剪标记了 IsTrimmable 的框架程序集，Avalonia、FluentAvalonia、
+      Titanium、BouncyCastle 和本程序自身保持完整，反射绑定与 XAML 均不受影响。
+
+    注意：裁剪会默认关闭 System.Text.Json 的反射序列化（runtimeconfig 中
+    JsonSerializerIsReflectionEnabledByDefault=false），导致 rules.json /
+    appsettings.json / groups.json 静默反序列化成空对象（规则数为 0）。
+    本项目的 DTO 位于未裁剪的 GHA.Core，因此显式打开反射序列化是安全的。
+
+    调试器专用文件（mscordaccore*.dll / mscordbi.dll / DiaSymReader / createdump.exe，
+    合计约 6 MB）不需要额外配置：单文件打包在裁剪开启后已自动排除它们。
+  -->
+  <PropertyGroup Condition="'$(Configuration)' == 'Release' and '$(SelfContained)' == 'true' and '$(RuntimeIdentifier)' != ''">
+    <PublishTrimmed>true</PublishTrimmed>
+    <TrimMode>partial</TrimMode>
+    <TrimmerSingleWarn>true</TrimmerSingleWarn>
+    <JsonSerializerIsReflectionEnabledByDefault>true</JsonSerializerIsReflectionEnabledByDefault>
+    <!-- IL2026 由上面的反射序列化开关主动豁免，DTO 在未裁剪的 GHA.Core 中不会丢成员 -->
+    <NoWarn>$(NoWarn);IL2026</NoWarn>
+  </PropertyGroup>
+
+  <!--
+    剔除界面上从未使用的 Avalonia 内置主题程序集（合计约 5.7 MB 未压缩）：
+    本程序的主题由 FluentAvalonia 的 FluentAvaloniaTheme 提供（见 App.axaml），
+    既没有 <FluentTheme/> 也没有 <SimpleTheme/>，Styles/ 下也没有引用这两个程序集的
+    avares 资源。它们只是 Avalonia.Desktop 的传递依赖，运行时不会被加载。
+    实测移除前后，四个标签页的渲染截图与未裁剪版本逐字节一致。
+  -->
+  <Target Name="RemoveUnusedThemeAssemblies"
+          AfterTargets="ComputeResolvedFilesToPublishList"
+          Condition="'$(PublishSingleFile)' == 'true'">
+    <ItemGroup>
+      <_UnusedThemeAssembly Include="@(ResolvedFileToPublish)"
+                            Condition="'%(Filename)' == 'Avalonia.Themes.Fluent'
+                                    or '%(Filename)' == 'Avalonia.Themes.Default'" />
+      <ResolvedFileToPublish Remove="@(_UnusedThemeAssembly)" />
+    </ItemGroup>
+    <Message Importance="high"
+             Text="RemoveUnusedThemeAssemblies: 移除 @(_UnusedThemeAssembly->Count()) 个未使用的内置主题程序集" />
+  </Target>
+
   <ItemGroup>
     <AvaloniaResource Include="Assets/**" />
     <!-- 原版样式文件扩展名为 .xaml，需显式声明为 AvaloniaResource 才能被 StyleInclude 预编译 -->

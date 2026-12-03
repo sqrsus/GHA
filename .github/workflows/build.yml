@@ -84,6 +84,14 @@ jobs:
       # 只发布界面版：核心库 GHA.Core 由 ProjectReference 链接进同一个单文件，
       # 不再单独产出控制台程序。appsettings.json / rules.json / groups.json
       # 由 csproj 的 None + CopyToOutputDirectory 复制，会与 GHA.exe 并列存在。
+      #
+      # 体积相关的裁剪参数（PublishTrimmed / TrimMode=partial / JSON 反射序列化开关 /
+      # 移除未使用的 Avalonia 内置主题）全部定义在 src/GHA.Gui/GHA.csproj 中，
+      # 由「Release + 指定 RID + 自包含」条件自动启用，这里不要再重复传入：
+      #   - 以 -p: 传入会成为全局属性并传播到 netstandard2.1 的 Titanium 项目，
+      #     触发 NETSDK1124（Trimming assemblies requires .NET Core 3.0 or higher）。
+      #   - 本地执行同一条 dotnet publish 也能得到完全相同的产物。
+      # GeneratePackageOnBuild=false 用于跳过 FluentAvalonia 在 Release 下生成 nupkg。
       - name: 发布图形界面版
         run: >
           dotnet publish ${{ env.GUI_PROJECT }}
@@ -95,6 +103,7 @@ jobs:
           -p:EnableCompressionInSingleFile=true
           -p:DebugType=None
           -p:DebugSymbols=false
+          -p:GeneratePackageOnBuild=false
           -o ${{ env.PUBLISH_DIR }}
 
       # 产物缺失时直接失败，避免把空包传上去。rules.json / groups.json 是程序运行的必需文件，
@@ -124,6 +133,19 @@ jobs:
           Get-ChildItem '${{ env.PUBLISH_DIR }}' -Force |
             Select-Object Name, @{ n = 'MB'; e = { [math]::Round($_.Length / 1MB, 2) } } |
             Format-Table -AutoSize
+
+          # 体积预算：裁剪后 GHA.exe 约 27 MB（未裁剪时约 50 MB）。
+          # 这里设 32 MB 上限，用于在裁剪被意外关闭（例如某处又传了
+          # -p:PublishTrimmed=false）或引入重量级依赖时立即失败，
+          # 而不是等用户下载时才发现产物变大。
+          $exe = Get-Item '${{ env.PUBLISH_DIR }}/GHA.exe'
+          $exeMb = [math]::Round($exe.Length / 1MB, 2)
+          $allMb = [math]::Round(
+            (Get-ChildItem '${{ env.PUBLISH_DIR }}' -Recurse -File | Measure-Object Length -Sum).Sum / 1MB, 2)
+          Write-Host "GHA.exe = $exeMb MB，发布目录合计 = $allMb MB"
+          if ($exe.Length -gt 32MB) {
+            throw "产物超出体积预算：GHA.exe = $exeMb MB（上限 32 MB），请检查裁剪是否生效"
+          }
 
       # 直接把发布目录交给 artifact：upload-artifact 会把目录内容打成 zip 上传，
       # 用户下载得到的就是「一层 zip + 解压即用的 GHA.exe 与配置」。
