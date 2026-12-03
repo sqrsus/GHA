@@ -9,6 +9,7 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using Titanium.Web.Proxy;
@@ -109,8 +110,15 @@ namespace GHA
                 }
 
                 _proxy.ExceptionFunc = LogProxyException;
-                _proxy.EnableHttp2 = true;
                 _proxy.EnableConnectionPool = true;
+
+                // 解密连接默认不协商 HTTP/2，理由见 AcceleratorOptions.EnableHttp2 的注释：
+                // 本程序的功能（上游端点替换、SNI 改写）都在 CONNECT 层完成，与 HTTP 版本无关，
+                // 而 Titanium 的 h2 是有状态的最小实现，头块一旦解错会让整条连接的请求全部失败。
+                // 关闭后浏览器在解密连接上走 HTTP/1.1；隧道是字节透传，对端 h2 不受影响。
+                _proxy.EnableHttp2 = _options.EnableHttp2;
+                if (_options.EnableHttp2)
+                    Logger.Info("解密连接已启用 HTTP/2（实验特性，异常流量下可能中断单条连接）。");
 
                 // 解密会话里，Titanium 会在完成客户端握手前先向上游建立连接（HTTP/2 探测 + 预取）。
                 // 默认 20 秒的建连超时一旦撞上被污染/失效的 IP，客户端握手就会被挂住二十秒，
@@ -826,19 +834,27 @@ namespace GHA
         }
 
         /// <summary>
-        /// 代理内部异常统一出口：补上会话域名（否则只有库的英文套话无法定位），
-        /// 并把 15 秒内完全相同的错误合并计数，避免一次断网刷出整屏同样的 ERROR。
+        /// 代理内部异常统一出口。做三件事，目的都是让日志只反映真实故障：
+        ///
+        ///   1. 补会话域名 —— 库的英文套话本身看不出是哪个站点；
+        ///   2. 按故障归属分级 —— 客户端主动断开、上游不可达属外部条件，
+        ///      记成 ERROR 会让真正的程序缺陷淹没在噪声里；
+        ///   3. 同类异常（类别 + 域名 + 描述前缀）在 15 秒窗口内合并计数。
         /// </summary>
         private void LogProxyException(Exception ex)
         {
-            var text = "代理内部异常：" + DescribeException(ex)
-                       + DescribeSessionHost(ex) + DescribeCauseHint(ex);
+            var fault = ClassifyFault(ex, out var hint);
+            var hostPart = DescribeSessionHost(ex);
+            var text = "代理内部异常：" + DescribeException(ex) + hostPart + hint;
+
+            // 聚合键剔除随时间变化的部分（端口、IP、毫秒），否则同一故障每出现一次都被当成新错误。
+            var key = fault + "|" + hostPart + "|" + Headline(DescribeException(ex));
             var merged = 0;
 
             lock (_errorLogSync)
             {
                 var now = DateTime.UtcNow;
-                if (text == _lastErrorText && now - _lastErrorAt < ErrorMergeWindow)
+                if (key == _lastErrorText && now - _lastErrorAt < ErrorMergeWindow)
                 {
                     _mergedErrorCount++;
                     _lastErrorAt = now;
@@ -847,22 +863,43 @@ namespace GHA
 
                 merged = _mergedErrorCount;
                 _mergedErrorCount = 0;
-                _lastErrorText = text;
+                _lastErrorText = key;
                 _lastErrorAt = now;
             }
 
             if (merged > 0)
                 Logger.Warn($"上一类代理异常在 {ErrorMergeWindow.TotalSeconds:0} 秒内重复出现 {merged} 次，已合并显示。");
 
-            // 客户端在握手前放弃连接不是本程序的故障（浏览器预连接、页面被取消、
-            // 扩展主动断开都会这样），标成 ERROR 会让人误以为加速坏了，降为 WARN。
-            if (IsClientAbort(ex)) Logger.Warn(text);
-            else Logger.Error(text);
+            switch (fault)
+            {
+                case ProxyFault.DnsNoRecord:
+                    // Windows 连接性探测会周期性查询只有 AAAA 记录的名字，按 ERROR 记会持续刷屏。
+                    Logger.Info(text);
+                    break;
+
+                case ProxyFault.ClientAbort:
+                case ProxyFault.UpstreamUnreachable:
+                case ProxyFault.UpstreamProtocol:
+                case ProxyFault.DerivedInvalidUri:
+                    Logger.Warn(text);
+                    break;
+
+                default:
+                    Logger.Error(text);
+                    break;
+            }
 
             // 一行式描述不足以定位「不支持请求的操作」这类没有内层异常的框架错误，
-            // 需要调用栈才能看出是哪一步抛的。默认关闭（避免日志膨胀），
-            // 排查时设置环境变量 GHA_LOG_STACK=1 即把完整 ToString() 追加到日志文件。
-            if (LogFullStack) Logger.Error(ex.ToString());
+            // 需要调用栈才能看出是哪一步抛的。默认关闭；排查时设置 GHA_LOG_STACK=1。
+            if (LogFullStack && fault == ProxyFault.ProxyDefect) Logger.Error(ex.ToString());
+        }
+
+        /// <summary>取描述前半段并抹掉数字串，作为聚合键的可读部分。</summary>
+        private static string Headline(string description)
+        {
+            const int max = 96;
+            var head = description.Length <= max ? description : description.Substring(0, max);
+            return Regex.Replace(head, "[0-9]+", "#");
         }
 
         /// <summary>是否输出完整调用栈（环境变量 GHA_LOG_STACK=1 时开启）。</summary>
@@ -924,35 +961,99 @@ namespace GHA
             return string.Empty;
         }
 
-        /// <summary>
-        /// 把常见的底层失败翻译成一句可操作的中文说明。
-        /// 例如 Windows 的「请求的名称有效，但是找不到请求的类型的数据」= WSA NO_DATA(11004)，
-        /// 含义是域名存在但没有 A 记录，属于解析问题而非代理故障。
-        /// </summary>
-        private static string DescribeCauseHint(Exception ex)
+        /// <summary>故障归属。既决定日志级别，也决定是否需要人工干预。</summary>
+        private enum ProxyFault
         {
-            if (IsClientAbort(ex))
-                return "（客户端在 TLS 握手完成前断开：浏览器预连接、页面取消或证书校验被拒，可忽略）";
+            /// <summary>客户端在握手完成前断开：预连接、页面取消、扩展拦截，均非本程序故障。</summary>
+            ClientAbort,
 
+            /// <summary>上游不可达：DNS 污染、IP 失效、SNI 阻断。</summary>
+            UpstreamUnreachable,
+
+            /// <summary>上游返回了无法解析的响应（状态行畸形等），属对端行为。</summary>
+            UpstreamProtocol,
+
+            /// <summary>域名没有对应类型的记录，典型是只有 AAAA 的 IPv6 专用探测名。</summary>
+            DnsNoRecord,
+
+            /// <summary>头块解码失败的派生现象：请求行缺失导致 URL 无法构造。</summary>
+            DerivedInvalidUri,
+
+            /// <summary>代理自身缺陷：证书生成、协议实现、URL 构造等。</summary>
+            ProxyDefect
+        }
+
+        /// <summary>
+        /// 把异常链归到一个故障类别，并给出可操作的中文说明。
+        ///
+        /// 判定的顺序是按「越靠上游越关键」排的：客户端自己断开 > 派生现象 > 解析问题
+        /// > 协议实现缺陷 > 网络可达性。顺序错会导致某一类永远被前面的规则吞掉。
+        /// </summary>
+        private static ProxyFault ClassifyFault(Exception ex, out string hint)
+        {
             var chain = DescribeException(ex);
+            hint = string.Empty;
 
-            if (chain.IndexOf("Could not establish connection to", StringComparison.OrdinalIgnoreCase) >= 0)
-                return "（上游地址不可达：多为 DNS 返回了污染或已失效的 IP，也可能是该地址被阻断）";
+            if (IsClientAbort(ex))
+            {
+                hint = "（客户端在 TLS 握手完成前断开：浏览器预连接、页面取消或证书校验被拒，可忽略）";
+                return ProxyFault.ClientAbort;
+            }
 
-            if (chain.IndexOf("Stream is already closed", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                chain.IndexOf("Connection was aborted", StringComparison.OrdinalIgnoreCase) >= 0)
-                return "（上游在握手阶段断开：该域名多被 SNI 阻断，属目标不可达，不是本机故障）";
-
-            if (chain.IndexOf("Couldn't create a certificate", StringComparison.OrdinalIgnoreCase) >= 0)
-                return "（伪造证书生成失败：请删除程序目录下的 certs 文件夹后重启，以重建根证书）";
+            // 「Invalid URI: 'http://'」是头块解码失败的下游产物：method / authority / path
+            // 全为空时 Request.Url 会拼出裸 "http://"。它本身不是独立故障，
+            // 单独归类才能避免一个真实缺陷产出两条 ERROR。
+            if (chain.IndexOf("Invalid URI", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                hint = "（请求头不完整，无法构造目标地址；多由 HTTP/2 头块解码失败派生，该流已被中断）";
+                return ProxyFault.DerivedInvalidUri;
+            }
 
             for (var current = ex; current != null; current = current.InnerException)
             {
                 if (current is SocketException socket && socket.SocketErrorCode == SocketError.NoData)
-                    return "（目标域名没有 A 记录，DNS 返回 NO_DATA）";
+                {
+                    hint = "（域名存在但没有该类型的记录：若只有 AAAA（如 ipv6.msftconnecttest.com），"
+                           + "属 IPv6 专用名，可忽略）";
+                    return ProxyFault.DnsNoRecord;
+                }
             }
 
-            return string.Empty;
+            if (chain.IndexOf("Failed to decode HTTP/2 headers", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                hint = "（HTTP/2 头块解码失败：HPACK 状态与对端不同步，该流已被中断；"
+                       + "可在 appsettings.json 关闭 enableHttp2 规避）";
+                return ProxyFault.ProxyDefect;
+            }
+
+            if (chain.IndexOf("Couldn't create a certificate", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                hint = "（伪造证书生成失败：请删除程序目录下的 certs 文件夹后重启，以重建根证书）";
+                return ProxyFault.ProxyDefect;
+            }
+
+            if (chain.IndexOf("Could not establish connection to", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                hint = "（上游地址不可达：多为 DNS 返回了污染或已失效的 IP，也可能是该地址被阻断）";
+                return ProxyFault.UpstreamUnreachable;
+            }
+
+            if (chain.IndexOf("Invalid http status code", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                hint = "（上游返回了无法解析的状态行：多为服务端对该请求直接断开或返回非标准响应，"
+                       + "属对端行为）";
+                return ProxyFault.UpstreamProtocol;
+            }
+
+            if (chain.IndexOf("Stream is already closed", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                chain.IndexOf("Connection was aborted", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                chain.IndexOf("read operation failed", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                hint = "（上游在握手阶段断开：该域名多被 SNI 阻断，属目标不可达，不是本机故障）";
+                return ProxyFault.UpstreamUnreachable;
+            }
+
+            return ProxyFault.ProxyDefect;
         }
 
         /// <summary>把异常链拼成一行，代理层的包装异常往往只有 InnerException 里才有真实原因。</summary>

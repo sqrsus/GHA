@@ -71,6 +71,23 @@ namespace GHA
         /// </summary>
         public bool DecryptHttps { get; set; } = true;
 
+        /// <summary>
+        /// 解密后的连接是否与浏览器协商 HTTP/2（ALPN h2）。默认 false。
+        ///
+        /// Titanium 的 HTTP/2 支持只是一层有状态的最小实现：它能转帧、能改写请求头，
+        /// 但 HPACK 动态表要求解码器与客户端编码器**逐块对齐**，任何一处漏解或重建
+        /// 都会让后续每个头块都解不出来（日志里的 illegal index value）。
+        /// 实测浏览器在 GitHub 这类 Cookie 较多的站点必然触发，代价是整条连接的请求全失败。
+        ///
+        /// 而本程序的功能并不依赖 h2：上游端点替换与 SNI 改写都发生在 CONNECT 层，
+        /// 与 HTTP 版本无关。关闭后浏览器降级到 HTTP/1.1，仍走同一条解密链路。
+        /// 隧道（未命中规则、不解密）是端到端透传，无论此开关如何都保持对端的 h2。
+        ///
+        /// 只有在需要观察 h2 流量的调试场景才建议打开；打开前请确认 Http2Helper 的
+        /// CONTINUATION 与动态表容量处理未被改坏。
+        /// </summary>
+        public bool EnableHttp2 { get; set; }
+
         public string RulesFile { get; set; } = "rules.json";
 
         /// <summary>
