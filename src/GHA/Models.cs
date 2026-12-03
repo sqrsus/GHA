@@ -38,10 +38,9 @@ namespace GHA
         public string? DnsServer { get; set; }
 
         /// <summary>
-        /// 是否优先使用公共 DNS（阿里 223.5.5.5 → 腾讯 119.29.29.29），仅在全部失败时回退系统 DNS。
-        /// 默认开启：系统 DNS 在部分网络下会返回"能建立连接但应用层无响应"的地址，
-        /// 直接采用会让加速把浏览器导向不可用 IP，表现为检测正常但页面打不开。
-        /// hosts 模式下无论此值如何都会启用，否则解析会指向本机形成环路。
+        /// 是否优先使用公共 DNS（阿里 223.5.5.5 → 腾讯 119.29.29.29）。
+        /// 仅「网络检测」页面使用：加速主链路已按原版改为「自定义 DNS → 系统 DNS」的
+        /// 三级选择并直接取第一个地址，不再参与此开关。
         /// </summary>
         public bool PreferPublicDns { get; set; } = true;
 
@@ -60,11 +59,17 @@ namespace GHA
         public bool TrustCertificate { get; set; } = true;
 
         /// <summary>
-        /// 是否解密 HTTPS（TLS 中间人）。默认 false：仅做 CONNECT 隧道转发与上游端点替换，
-        /// 不生成/安装根证书，TLS 由浏览器与源站端到端完成。
-        /// 代价：路径重定向（reCAPTCHA）与 SNI 改写在该模式下不生效。
+        /// 是否启用原版的 HTTPS 解密链路（TLS 中间人）。默认 true。
+        ///
+        /// 原版做法必须解密才能改上游端点与 SNI：未命中规则的连接纯隧道透传，
+        /// 命中后由 <c>BeforeTunnelConnectRequest</c> 置 <c>DecryptSsl = true</c>，
+        /// 再由 <c>OnRequest</c> 改写 UpStreamEndPoint 与 server_name 扩展。
+        /// 因此启用解密是原版行为一致性的硬前置：启动前必须已信任根证书。
+        ///
+        /// 置为 false 则退回「免证书 + 隧道透传」的兼容模式：镜像与重定向规则不生效，
+        /// 仅在需要避免安装根证书时使用。
         /// </summary>
-        public bool DecryptHttps { get; set; }
+        public bool DecryptHttps { get; set; } = true;
 
         public string RulesFile { get; set; } = "rules.json";
 

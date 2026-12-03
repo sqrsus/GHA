@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
+using System.Text;
 
 namespace GHA
 {
@@ -38,6 +40,15 @@ namespace GHA
 
         private static readonly object Sync = new object();
         private static readonly Queue<LogEntry> Buffer = new Queue<LogEntry>(Capacity);
+
+        /// <summary>
+        /// 可选的文件输出路径。GUI 是 WinExe，没有控制台，<c>Console.WriteLine</c> 的内容会全部丢失，
+        /// 线上排查时无从取证。设置环境变量 <c>GHA_LOG_FILE</c> 即把同样的日志追加写入该文件；
+        /// 不设置时行为不变，不产生任何磁盘写入。
+        /// </summary>
+        private static readonly string? LogFile = Environment.GetEnvironmentVariable("GHA_LOG_FILE");
+
+        private static readonly object FileSync = new object();
 
         /// <summary>新日志写入时触发，可能来自代理工作线程。</summary>
         public static event Action<LogEntry>? Written;
@@ -106,6 +117,27 @@ namespace GHA
 
             // 事件在锁外抛出，避免订阅方回调 Logger 造成死锁
             Written?.Invoke(entry);
+
+            WriteToFile(entry);
+        }
+
+        private static void WriteToFile(LogEntry entry)
+        {
+            if (string.IsNullOrWhiteSpace(LogFile)) return;
+
+            try
+            {
+                lock (FileSync)
+                {
+                    File.AppendAllText(LogFile,
+                        $"[{entry.Time:yyyy-MM-dd HH:mm:ss}] {entry.Level}: {entry.Message}{Environment.NewLine}",
+                        new UTF8Encoding(false));
+                }
+            }
+            catch
+            {
+                // 日志文件不可写不能影响代理运行
+            }
         }
     }
 }

@@ -179,31 +179,62 @@ GUI 自检参数：
 
 核心库另有控制台入口（不随工作流发布）：`dotnet src/GHA/bin/Release/net8.0/GHA.Core.dll check|run`，参数 `--config`、`--mode system|hosts`、`--port`、`--rules`、`--no-hosts`。
 
-## 八、免证书模式（`decryptHttps: false`，默认）
+## 八、加速实现原理（对齐原版）
 
-默认不解密 HTTPS：不生成 `certs/`、不向证书存储写入根证书、不提示「安装证书」，浏览器看到的就是源站真实证书。
+默认 `decryptHttps: true`，采用与上游 `HttpProxyServiceImpl` 相同的「命中规则即解密」链路。
 
-**实现方式**：显式代理端点以 `decryptSsl: false` 建立，加速在 `BeforeTunnelConnectRequest`（CONNECT 阶段）完成——按域名命中规则后用自定义 DNS 解析出 IP，替换这条 TCP 连接的上游端点，TLS 握手仍由浏览器与源站端到端完成。端点另挂一张仅存在于内存的自签证书，用于绕开 Titanium 启动时「显式端点必须有证书」的检查。
+### 1. 解密决策：默认透传，命中才解密
 
-### 解析与选路（默认开启）
+显式端点以 `decryptSsl: true` 建立，`BeforeTunnelConnectRequest` **第一行先把连接置为不解密**，只有命中规则的连接才改为 `DecryptSsl = true`。未命中的域名保持纯隧道透传，浏览器看到源站真实证书，代理不参与 TLS。
 
-`appsettings.json` 的 `preferPublicDns`（默认 `true`）控制解析策略，来源顺序为：
-显式 `dnsServer` → 阿里 `223.5.5.5` / `223.6.6.6` → 腾讯 `119.29.29.29` / `119.28.28.28` → 系统 DNS。
+解密是改上游端点与 SNI 的前提：`server_name` 扩展在 ClientHello 里，只有终结 TLS 后才可改写。因此原版把「解密」与「加速」绑在同一条路径上，而不是两个独立开关。
 
-三个要点：
+### 2. 根证书：硬前置条件
 
-1. **不做「第一个来源成功即返回」的短路**。不同来源对同一域名会给出不同 A 记录，可用性又随时间变化；
-   实测 `github.com` 会出现「公共 DNS 的地址不通、系统 DNS 的地址可用」的情形。因此把各来源的候选
-   去重合并后再统一选路。
-2. **选路判据是 HTTP 响应，不是 TCP 连通**。本机网络中存在「443 可连、TLS 也能完成握手（约 0.19 s）、
-   但发什么请求都不返回字节」的地址。只测 TCP 会选中这类地址，表现正是浏览器一直转圈、而端口检测
-   显示正常。因此对候选并发发一次 `HEAD /`，取最先返回状态行的那个。
-3. **结果按主机名缓存 5 分钟**，停止加速时清空；候选全部失败时回退第一个候选，不直接放弃加速。
+启动前检查根证书是否已受信任，未受信任则依次执行：移除旧证书 → 重建 → 导出 `.cer` → 写入当前用户受信任根存储 → 回读校验。任一步失败即拒绝启动，不做降级——证书不可用时所有解密握手都会失败，降级只会把问题推迟到更难排查的位置。
 
-代价：域名首次连接多一次并发探测（上限 3 s），命中缓存后无额外开销。`hosts` 模式下该策略强制启用，
-否则 hosts 已把域名指向本机，继续用系统解析会得到回环地址。
+判定用**指纹比对**而非 `X509Certificate2Collection.Contains`。后者依赖对象相等性，对「从 pfx 加载（含私钥）」与「存储中枚举」的两个实例会稳定返回 false，导致每次启动都重建根证书（实测每次约 18 秒）。
 
-| 能力 | 免证书模式 | 解密模式 |
+`DeleteCertificate` 按**证书 Subject**（`{name} Certificate`）清理。注意 `{name} Certificate Authority` 只是它的 Issuer，早期按 Issuer 匹配一条都删不到，历史证书会在存储中持续累积。
+
+### 3. 端点与 SNI 改写（在 `OnRequest` 完成）
+
+解密后请求在 HTTP 层可见，按顺序处理：
+
+| 步骤 | 行为 |
+| --- | --- |
+| 明文请求 | 直接把 `RequestUri` 改写为 `https` 后继续处理，**不发 301**（原版行为，省一次往返） |
+| 重定向规则 | `ForwardDomainName` 支持 `{path}` / `{args}`；绝对地址替换 `scheme://host`，相对路径只替换 host |
+| 直连规则 | `UpStreamEndPoint` 为空时解析目标并替换；隧道层也会顺带改一次，两处判断一致 |
+| SNI | `serverName` 非空则替换 `server_name` 扩展；为空则**移除**该扩展 |
+| 未命中 | `hosts` 模式下若客户端来自回环，用阿里 DNS 解析后替换端点，失败则终止会话 |
+
+### 4. 隧道阶段的规则匹配
+
+CONNECT 行只有 `host:port`、没有路径，因此 `www.google.com/recaptcha` 这类**带路径的 pattern 在隧道阶段用 URL 匹配必然失败**。匹配不到就不会解密，后续 `OnRequest` 的精确判断也就没有机会执行，规则等于完全失效。为此隧道阶段改用 `FindBestForTunnel`，只比对主机名，把这类连接先送进解密流程。
+
+### 5. DNS：原版的三级选择
+
+`GetReverseProxyIp` 的等价实现，顺序为：
+
+1. 目标本身是 IP 字面量且不强制按域名解析 → 直接使用；
+2. 配置了 `dnsServer`（对应原版 `ProxyDNS`）→ 只用该 DNS；
+3. 非 Windows 且处于 `hosts` 模式 → 阿里 `223.5.5.5` / `223.6.6.6`（避免 hosts 把域名指回本机形成环回）；
+4. 其余情况 → 系统 DNS。
+
+**每一级都直接取第一个 A 记录，不做多候选探活、不做缓存**，这是原版行为。因此本机 `github.com` 会因系统 DNS 返回不可用地址而超时——这正是原版在同一条网络下的表现，属于已知代价而非缺陷。`preferPublicDns` 仅保留给「网络检测」页面使用，不参与加速主链路。
+
+### 6. 端口占用
+
+显式端口被占用时改用系统分配的空闲端口，并把新端口写入系统代理设置，而不是启动失败。
+
+### 7. 兼容模式（`decryptHttps: false`）
+
+置为 `false` 可退回「免证书 + 隧道透传」：不生成 `certs/`、不写证书存储，仅替换隧道上游端点。该模式下第三方镜像规则与路径重定向都不生效，镜像规则会被直接放行（镜像只接受自身 SNI，指向镜像 IP 但保持原 SNI 会立刻被重置）。
+
+### 8. 各模式能力对照
+
+| 能力 | `decryptHttps: false`（兼容模式） | `decryptHttps: true`（默认，原版链路） |
 | --- | --- | --- |
 | 域名匹配 + 自定义 DNS + 替换上游 IP | ✅ | ✅ |
 | 第三方镜像规则（Origin、Uplay） | ❌ 自动跳过，回落直连 | ✅ |
@@ -214,8 +245,6 @@ GUI 自检参数：
 `-servername originakamaidownload.rmbgame.net` 握手成功（拿到镜像自身证书），而 `-servername origin-a.akamaihd.net`
 与 `-noservername` 都被 `write:errno=104` 直接重置。镜像只接受自身 SNI，指向镜像 IP 但保持原 SNI 会立刻断开，
 比直连更差，因此代码在免解密模式下对镜像规则直接放行。
-
-切换方式：`appsettings.json` 的 `"decryptHttps"` 改为 `true`，或界面「加速设置」中的「解密 HTTPS（需安装根证书）」。
 
 ### ClientHello 分片（实验开关，默认关闭）
 
@@ -245,23 +274,24 @@ gist 需要「拿到真实 IP」（加密 DNS 或固定 IP）。这两条分别�
 
 - `dotnet build GHA.sln -c Release`：**0 错误**（警告全部来自 FluentAvalonia / Titanium 源码与 RID 提示）。
 - 发布产物：`GHA.exe` 约 46 MB，与 `appsettings.json`、`groups.json`、`rules.json` 并列，无 `scripts/`。
-- **解析与选路修复前后对照**（`curl -x 127.0.0.1:26501`，写文件、30 s 上限，各 6 次）：
+- **解密链路验证**（`curl -k -v -x 127.0.0.1:26501`，逐项取 `issuer` 与状态码）：
 
-  | 目标 | 修复前 | 修复后 |
-  | --- | --- | --- |
-  | `github.com` 经代理 | **0/6**，全部 0 字节、12 s 超时 | **4/6**，完整页面 538 KB / 0.71–1.19 s |
-  | `api.github.com` 经代理 | — | 3/3，2 262 B / 0.5 s |
-  | `www.example.com` 经代理 | 单次 20 s 超时 | 3/3，577 B / 0.71 s |
-  | `speed.cloudflare.com` 1 MB 经代理 | — | 1 000 000 B / 1.87 s |
-  | `github.com` 直连对照 | 81 914 B 后卡死 30 s | 一次 538 072 B / 1.08 s，一次 81 914 B 后卡死 |
+  | 目标 | 结果 |
+  | --- | --- |
+  | `https://api.github.com/` | **200**，2 262 B；叶证书 `CN=*.github.com`，`issuer=CN=Accelerator Certificate` → 解密生效 |
+  | `https://www.google.com/recaptcha/about/` | **404**，1 621 B（与直连 `www.recaptcha.net` 同路径一致）→ 改写落地 |
+  | `http://api.github.com/` | **200**，2 262 B → 明文被改写为 https 后继续，未返回 301 |
+  | `http://example.com/` | **200**，577 B → 未命中规则的明文请求正常直连 |
+  | `https://github.com/` | 25 s 超时 → 系统 DNS 首个地址不可用，原版 DNS 策略的固有结果 |
+  | 端口占用（预占 26501） | 自动改用 `55794`，系统代理同步写入 `127.0.0.1:55794` |
+  | 流量统计（解密模式） | 请求数 4、隧道连接 3、上传 2.21 KB、下载 4.42 KB，Top 域名 `api.github.com` / `www.google.com` / `example.com` |
 
-- 剩余失败成因：`github.com` 那 2 次失败是线路级 SNI 阻断的间歇发作（`schannel: failed to receive handshake` /
-  `server closed abruptly`），被选中的候选地址本身已验证能返回 HTTP；`raw.githubusercontent.com`、
-  `gist.github.com`、`cdn.jsdelivr.net` 在直连下同样不通（分别为 SNI 阻断、DNS 无解析、IP 阻断），与本次改动无关。
+- 证书状态：首次运行重建一次（约 18 s，含 RSA 生成与信任写入）；再次启动日志为「根证书已信任」，
+  约 2 s 内就绪。存储中证书数与 pfx 指纹一致（`231DBBE0…`），不再出现历史证书累积。
 - 日志诊断：无正文响应（204 / 304）不再抛 `Response don't have a body.`；代理异常会带出会话域名，15 秒内的重复错误合并计数。
+  设置环境变量 `GHA_LOG_FILE=<路径>` 可把同样日志追加写入文件——GUI 是 WinExe，无控制台时 `Console.WriteLine` 内容会全部丢失。
 - 系统代理：启动写入 `ProxyEnable=1` / `127.0.0.1:26501`，`ProxyOverride` 已剔除 `*` 并保留用户原有例外项；
   正常关闭窗口后还原为 `ProxyEnable=0` / `127.0.0.1:26561`，`system-proxy-backup.json` 已删除，无残留进程。
-- ClientHello 分片：`Github 网站` 开启分片后仍 `200`，分段不影响正常握手；负结果与判定依据见第八节表格。
 
 ## 十、已知限制
 

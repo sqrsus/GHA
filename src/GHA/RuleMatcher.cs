@@ -36,6 +36,7 @@ namespace GHA
         public static bool MatchesHost(string host, string pattern)
         {
             if (string.IsNullOrEmpty(host) || string.IsNullOrEmpty(pattern)) return false;
+            if (pattern.IndexOf('*') >= 0 || pattern.IndexOf('?') >= 0) return IsWildcard(host, pattern);
             if (string.Equals(host, pattern, StringComparison.OrdinalIgnoreCase)) return true;
             return host.EndsWith("." + pattern, StringComparison.OrdinalIgnoreCase);
         }
@@ -105,6 +106,47 @@ namespace GHA
 
         private static bool HasWildcardOrPath(string pattern)
             => pattern.IndexOf('*') >= 0 || pattern.IndexOf('?') >= 0 || pattern.IndexOf('/') >= 0;
+
+        /// <summary>
+        /// CONNECT（隧道）阶段的规则匹配。
+        ///
+        /// 必须单独一个入口，因为 CONNECT 行只有 "host:port"，拿不到路径与查询串。
+        /// 带路径的 pattern（如 <c>www.google.com/recaptcha</c>）在 <see cref="FindBest"/>
+        /// 里依赖 URL 子串命中，在隧道阶段必然匹配失败——而隧道阶段匹配不到就不会解密，
+        /// 后续 <c>OnRequest</c> 的精确判断根本没有机会执行，规则等于完全失效。
+        /// 这里退一步只比主机名，让这类规则的连接先进入解密流程。
+        /// </summary>
+        public static AccelerationRule? FindBestForTunnel(IEnumerable<AccelerationRule> rules, string urlOrHost)
+        {
+            if (rules == null) return null;
+
+            var host = ExtractHost(urlOrHost);
+            if (host.Length == 0) return null;
+
+            AccelerationRule? best = null;
+            var bestScore = -1;
+
+            foreach (var rule in rules)
+            {
+                if (rule?.DomainNames == null) continue;
+
+                foreach (var pattern in rule.DomainNames)
+                {
+                    var patternHost = ExtractHost(pattern);
+                    if (patternHost.Length == 0) continue;
+                    if (!MatchesHost(host, patternHost)) continue;
+
+                    var score = Score(host, patternHost);
+                    if (score > bestScore)
+                    {
+                        bestScore = score;
+                        best = rule;
+                    }
+                }
+            }
+
+            return best;
+        }
 
         private static int Score(string host, string pattern)
         {

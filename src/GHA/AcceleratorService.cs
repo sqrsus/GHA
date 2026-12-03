@@ -1,16 +1,13 @@
 using System;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Net;
-using System.Net.Security;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
-using System.Threading;
 using System.Threading.Tasks;
 using Titanium.Web.Proxy;
 using Titanium.Web.Proxy.EventArguments;
@@ -19,7 +16,6 @@ using Titanium.Web.Proxy.Http;
 using Titanium.Web.Proxy.Models;
 using Titanium.Web.Proxy.Network;
 using Titanium.Web.Proxy.StreamExtended.Models;
-using Titanium.Web.Proxy.StreamExtended.Network;
 
 namespace GHA
 {
@@ -31,6 +27,7 @@ namespace GHA
     {
         private readonly AcceleratorOptions _options;
         private readonly IReadOnlyCollection<AccelerationRule> _rules;
+        private readonly DnsResolver _dns = new DnsResolver();
         private readonly HostsFileService _hosts;
         private readonly SystemProxyService _systemProxy = new SystemProxyService(AppContext.BaseDirectory);
         private readonly ProxyServer _proxy = new ProxyServer();
@@ -38,12 +35,8 @@ namespace GHA
         private bool _disposed;
         private bool _stopped;
 
-        // 解析结果缓存：同一域名的候选地址在短时间内复用，避免每次 CONNECT 都重新探测。
-        private readonly ConcurrentDictionary<string, (IPAddress Ip, DateTime ExpireAt)> _addressCache =
-            new ConcurrentDictionary<string, (IPAddress Ip, DateTime ExpireAt)>();
-
-        private const int AddressCacheMinutes = 5;
-        private const int ProbeTimeoutMs = 3000;
+        /// <summary>实际监听端口。原版在 26501 被占用时会改用随机空闲端口。</summary>
+        private int _listenPort;
 
         // 已提示过分片的规则名：分片是按会话生效的，每条连接都打日志会刷屏，只提示一次。
         private readonly HashSet<string> _fragmentLogged = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -87,10 +80,24 @@ namespace GHA
 
                 if (_options.DecryptHttps)
                 {
-                    if (!SetupCertificate())
+                    // 原版流程：启动前必须已信任根证书；未信任则先删旧证书、重建并信任，失败即拒绝启动。
+                    // 解密是改上游端点与 SNI 的前提，证书不可用会导致握手全部失败，因此不做降级。
+                    ConfigureCertificateManager();
+                    _proxy.CertificateManager.RootCertificate = _proxy.CertificateManager.LoadRootCertificate();
+
+                    if (!IsCertificateInstalled(_proxy.CertificateManager.RootCertificate))
                     {
-                        Logger.Error("证书准备失败，代理未启动。");
-                        return false;
+                        Logger.Info("根证书未安装或已失效，开始重建并信任。");
+                        DeleteCertificate();
+                        if (!SetupCertificate())
+                        {
+                            Logger.Error("证书准备失败，代理未启动。");
+                            return false;
+                        }
+                    }
+                    else
+                    {
+                        Logger.Info("根证书已信任，启用 HTTPS 解密（命中规则的连接才会被解密）。");
                     }
                 }
                 else
@@ -125,13 +132,22 @@ namespace GHA
 
                 if (!_options.IsHostsMode)
                 {
-                    _explicitEndPoint = new ExplicitProxyEndPoint(ip, _options.ProxyPort, _options.DecryptHttps);
+                    // 原版：端口被占用时改用随机空闲端口，而不是直接启动失败。
+                    _listenPort = _options.ProxyPort;
+                    if (PortInUse(_listenPort))
+                    {
+                        _listenPort = GetRandomUnusedPort();
+                        Logger.Warn($"端口 {_options.ProxyPort} 已被占用，改用 {_listenPort}。");
+                    }
+
+                    _explicitEndPoint = new ExplicitProxyEndPoint(ip, _listenPort, _options.DecryptHttps);
                     if (!_options.DecryptHttps) _explicitEndPoint.GenericCertificate = CreateTunnelPlaceholderCertificate();
                     _explicitEndPoint.BeforeTunnelConnectRequest += OnBeforeTunnelConnect;
                     _proxy.AddEndPoint(_explicitEndPoint);
                 }
                 else
                 {
+                    _listenPort = _options.HostProxyPort;
                     _proxy.AddEndPoint(new TransparentProxyEndPoint(ip, _options.HostProxyPort, _options.DecryptHttps));
                     if (_options.HostHttpPort > 0)
                         _proxy.AddEndPoint(new TransparentProxyEndPoint(ip, _options.HostHttpPort, false));
@@ -161,12 +177,12 @@ namespace GHA
                 {
                     if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
                     {
-                        _systemProxy.Apply(ResolveSystemProxyHost(), _options.ProxyPort);
+                        _systemProxy.Apply(ResolveSystemProxyHost(), _listenPort);
                     }
                     else
                     {
                         Logger.Warn("当前平台不自动修改系统代理；请将 HTTP/HTTPS 代理指向 " +
-                                    $"{_options.ProxyIp}:{_options.ProxyPort}。");
+                                    $"{_options.ProxyIp}:{_listenPort}。");
                     }
                 }
 
@@ -208,9 +224,6 @@ namespace GHA
 
                 if (_options.IsHostsMode && _options.ManageHosts) _hosts.RemoveHostsByTag();
 
-                // 换网络后旧解析结果可能已失效，停止时一并清空。
-                _addressCache.Clear();
-
                 FlushMergedErrors();
                 Logger.Info("代理已停止。");
             }
@@ -224,24 +237,58 @@ namespace GHA
         public string CertificateDirectory => Path.Combine(AppContext.BaseDirectory, "certs");
 
         /// <summary>安装（创建并尝试信任）根证书。与启动流程使用同一实现。</summary>
-        public bool EnsureCertificate() => SetupCertificate();
+        public bool EnsureCertificate()
+        {
+            ConfigureCertificateManager();
+            _proxy.CertificateManager.RootCertificate = _proxy.CertificateManager.LoadRootCertificate();
+            return SetupCertificate();
+        }
 
-        /// <summary>删除本地根证书文件，并从当前用户受信任根证书存储中移除。</summary>
+        /// <summary>
+        /// 删除本地根证书文件，并从当前用户受信任根证书存储中移除。
+        ///
+        /// 注意 Subject 与 Issuer 的区别：证书本身的 Subject 是 "{name} Certificate"，
+        /// "{name} Certificate Authority" 只是它的 Issuer。早期按 Issuer 字样查找，
+        /// 结果一条都匹配不到，导致每次重建都把新证书追加进存储、旧证书永久残留。
+        /// 这里先按当前根证书实例移除（原版做法），再按精确 Subject 兜底清理历史残留。
+        /// </summary>
         public bool DeleteCertificate()
         {
             try
             {
                 var dir = CertificateDirectory;
                 var name = _options.CertificateName;
+                var subject = $"CN={name} Certificate";
+
+                ConfigureCertificateManager();
+                var manager = _proxy.CertificateManager;
+                if (manager.RootCertificate == null)
+                    manager.RootCertificate = manager.LoadRootCertificate();
+
+                try
+                {
+                    manager.RemoveTrustedRootCertificate();
+                }
+                catch (Exception ex)
+                {
+                    Logger.Warn("按证书实例移除失败，改用 Subject 匹配清理：" + ex.Message);
+                }
+
+                // 必须置空，否则后续 CreateRootCertificate 会认为根证书已存在而直接返回，
+                // 结果存储里没有证书、SetupCertificate 判定未受信任，启动被拒。
+                manager.RootCertificate = null;
 
                 using (var store = new X509Store(StoreName.Root, StoreLocation.CurrentUser))
                 {
                     store.Open(OpenFlags.ReadWrite);
-                    foreach (var cert in store.Certificates
-                        .Find(X509FindType.FindBySubjectName, $"{name} Certificate Authority", false))
-                    {
-                        store.Remove(cert);
-                    }
+                    var stale = store.Certificates
+                        .Find(X509FindType.FindBySubjectName, $"{name} Certificate", false)
+                        .Cast<X509Certificate2>()
+                        .Where(c => string.Equals(c.Subject, subject, StringComparison.OrdinalIgnoreCase))
+                        .ToList();
+
+                    foreach (var cert in stale) store.Remove(cert);
+                    if (stale.Count > 0) Logger.Info($"已从受信任根证书存储移除 {stale.Count} 条历史证书。");
                 }
 
                 foreach (var file in new[] { $"{name}.Certificate.pfx", $"{name}.Certificate.cer" })
@@ -283,9 +330,13 @@ namespace GHA
             return _hosts.UpdateHosts(entries);
         }
 
-        private bool SetupCertificate()
+        /// <summary>
+        /// 配置证书管理器。与 <see cref="SetupCertificate"/> 分开，是因为原版流程需要
+        /// 「先按既有 pfx 加载 → 判断是否已信任 → 未信任才重建」，配置必须早于判断。
+        /// </summary>
+        private void ConfigureCertificateManager()
         {
-            var dir = Path.Combine(AppContext.BaseDirectory, "certs");
+            var dir = CertificateDirectory;
             Directory.CreateDirectory(dir);
             var name = _options.CertificateName;
 
@@ -294,10 +345,15 @@ namespace GHA
             _proxy.CertificateManager.RootCertificateIssuerName = $"{name} Certificate Authority";
             _proxy.CertificateManager.RootCertificateName = $"{name} Certificate";
             _proxy.CertificateManager.CertificateValidDays = _options.CertificateValidDays;
-            _proxy.CertificateManager.RootCertificate = _proxy.CertificateManager.LoadRootCertificate();
+        }
 
-            if (IsCertificateInstalled(_proxy.CertificateManager.RootCertificate)) return true;
-
+        /// <summary>
+        /// 创建根证书并信任，返回最终是否已受信任（与原版 <c>SetupCertificate</c> 一致）。
+        /// 调用前需已完成 <see cref="ConfigureCertificateManager"/>；未信任则返回 false，
+        /// 由调用方决定是否中止启动——原版正是在此处中止。
+        /// </summary>
+        private bool SetupCertificate()
+        {
             if (!_proxy.CertificateManager.CreateRootCertificate(true) ||
                 _proxy.CertificateManager.RootCertificate == null)
             {
@@ -305,7 +361,7 @@ namespace GHA
                 return false;
             }
 
-            var cerPath = Path.Combine(dir, $"{name}.Certificate.cer");
+            var cerPath = Path.Combine(CertificateDirectory, $"{_options.CertificateName}.Certificate.cer");
             ExportCer(_proxy.CertificateManager.RootCertificate, cerPath);
             Logger.Info($"根证书已导出：{cerPath}");
 
@@ -314,7 +370,6 @@ namespace GHA
                 try
                 {
                     _proxy.CertificateManager.TrustRootCertificate();
-                    _proxy.CertificateManager.EnsureRootCertificate();
                 }
                 catch (Exception ex)
                 {
@@ -326,7 +381,13 @@ namespace GHA
                 Logger.Warn("Linux 平台需手动信任根证书，否则 HTTPS 解密会触发证书警告。");
             }
 
-            return true;
+            _proxy.CertificateManager.EnsureRootCertificate();
+
+            var installed = IsCertificateInstalled(_proxy.CertificateManager.RootCertificate);
+            if (!installed)
+                Logger.Error("根证书仍未受信任：请手动安装 certs 目录下的 .cer 后重试。");
+
+            return installed;
         }
 
         private static void ExportCer(X509Certificate2 certificate, string path)
@@ -339,13 +400,29 @@ namespace GHA
             File.WriteAllText(path, content.ToString(), new System.Text.UTF8Encoding(false));
         }
 
+        /// <summary>
+        /// 根证书是否已装入当前用户的受信任根存储。
+        ///
+        /// 用指纹比对而不是 <c>X509Certificate2Collection.Contains</c>：后者依赖对象相等性，
+        /// 对「从 pfx 加载（含私钥）」与「存储中枚举（可能不含私钥）」的两个实例并不可靠，
+        /// 会稳定返回 false，导致每次启动都重复重建根证书（实测每次约 18 秒）。
+        /// 指纹（SHA-1 哈希）只取决于证书内容，不受私钥与实例来源影响。
+        /// </summary>
         private static bool IsCertificateInstalled(X509Certificate2? certificate)
         {
             if (certificate == null || certificate.NotAfter <= DateTime.Now) return false;
             if (RuntimeInformation.IsOSPlatform(OSPlatform.Linux)) return true;
+
             using var store = new X509Store(StoreName.Root, StoreLocation.CurrentUser);
             store.Open(OpenFlags.ReadOnly);
-            return store.Certificates.Contains(certificate);
+
+            foreach (var stored in store.Certificates)
+            {
+                if (string.Equals(stored.Thumbprint, certificate.Thumbprint, StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+
+            return false;
         }
 
         private static ExternalProxyType ParseExternalProxyType(string value)
@@ -375,25 +452,28 @@ namespace GHA
 
             if (rule == null)
             {
-                // 未命中任何规则：只处理被 hosts/透明代理导到本机的流量，其余直接放行。
-                if (e.ClientRemoteEndPoint != null && IPAddress.IsLoopback(e.ClientRemoteEndPoint.Address))
+                // 未命中任何规则。此处只处理 hosts / 透明代理模式：那时域名被指向本机，
+                // 必须自行解析真实地址，否则会连回自己形成环回。
+                //
+                // 系统代理模式下客户端永远是 127.0.0.1，若也走这段，就会把上游端口
+                // 错设成客户端源端口（高位随机数），明文请求直接超时。原版这个分支
+                // 本就为透明代理而写，这里按模式收紧。
+                if (_options.IsHostsMode &&
+                    e.ClientRemoteEndPoint != null &&
+                    IPAddress.IsLoopback(e.ClientRemoteEndPoint.Address))
                 {
-                    var ip = await ResolveFirstAsync(request.Host, e.ClientRemoteEndPoint.Port);
+                    var ip = await ResolveFirstAsync(request.Host);
                     if (ip == null) e.TerminateSession();
                     else e.HttpClient.UpStreamEndPoint = new IPEndPoint(ip, e.ClientRemoteEndPoint.Port);
                 }
                 return;
             }
 
-            // 命中规则的 HTTP 请求统一升级到 HTTPS。
-            // 明文连接无法在会话内升级为 TLS，直接改 RequestUri 会让上游中止会话，
-            // 因此改为显式 301，由客户端重新发起 TLS 连接后再进入下面的一致性处理。
+            // 原版：明文请求直接把 RequestUri 改写为 https 后继续处理，不发 301。
+            // 解密会话中该改写对后续上游连接直接生效；之前用 301 会让客户端多一次往返。
             if (string.Equals(request.RequestUri.Scheme, "http", StringComparison.OrdinalIgnoreCase))
             {
-                var httpsUrl = request.RequestUri.AbsoluteUri.Remove(0, 4).Insert(0, "https");
-                Logger.Debug($"命中规则 {rule.Name}：HTTP 跳转 HTTPS {httpsUrl}");
-                e.Redirect(httpsUrl, true);
-                return;
+                request.RequestUri = new Uri(request.RequestUri.AbsoluteUri.Remove(0, 4).Insert(0, "https"));
             }
 
             if (rule.Redirect && !string.IsNullOrWhiteSpace(rule.ForwardDomainName))
@@ -401,16 +481,20 @@ namespace GHA
                 var url = rule.ForwardDomainName
                     .Replace("{path}", request.RequestUri.AbsolutePath)
                     .Replace("{args}", request.RequestUri.Query);
-                request.RequestUri = new Uri(request.RequestUri.AbsoluteUri
-                    .Replace(request.RequestUri.Scheme + "://" + request.RequestUri.Host, url));
+
+                // 原版区分两种重定向目标：绝对地址替换 scheme://host，相对路径只替换 host。
+                request.RequestUri = new Uri(IsHttpUrl(url)
+                    ? request.RequestUri.AbsoluteUri.Replace(
+                        request.RequestUri.Scheme + "://" + request.RequestUri.Host, url)
+                    : request.RequestUri.AbsoluteUri.Replace(request.RequestUri.Host, url));
                 return;
             }
 
             if (e.HttpClient.UpStreamEndPoint == null)
             {
                 var address = ResolveTargetAddress(rule, request.Host);
-                var ip = await ResolveFirstAsync(address, rule.Port);
-                if (ip == null)
+                var ip = await ResolveFirstAsync(address);
+                if (ip == null || IPAddress.IsLoopback(ip) || ip.Equals(IPAddress.Any))
                 {
                     Logger.Warn($"跳过规则 {rule.Name}：目标 {address} 解析为不可用地址。");
                     return;
@@ -450,12 +534,6 @@ namespace GHA
             return ip;
         }
 
-        /// <summary>
-        /// 是否优先使用公共 DNS。hosts 模式下必须启用：此时 hosts 已把域名指向本机，
-        /// 继续用系统解析会得到回环地址，形成环路。
-        /// </summary>
-        private bool UsePublicDns => _options.PreferPublicDns || _options.IsHostsMode;
-
         /// <summary>解析显式配置的 DNS 服务器；未配置或格式非法时返回 null。</summary>
         private IPAddress[]? ConfiguredDns()
         {
@@ -472,27 +550,85 @@ namespace GHA
         private static string ResolveTargetAddress(AccelerationRule rule, string requestHost)
         {
             var address = rule.ForwardDomainIsNameOrIP ? rule.ForwardDomainName : rule.ForwardDomainIP;
-            return string.IsNullOrWhiteSpace(address) ? requestHost : address;
+            if (string.IsNullOrWhiteSpace(address)) return requestHost;
+
+            // 重定向（Redirect）规则的 ForwardDomainName 是带 scheme 的完整地址，例如
+            // "https://www.recaptcha.net"。直接拿去解析必然失败，结果是上游仍连原域名——
+            // 对 recaptcha 这类「原域名本来就不通」的规则等于没有加速，隧道阶段就会断链。
+            // 这里取其中的主机名，让上游先连到可达的落地站，再由 OnRequest 改写请求地址。
+            if (rule.Redirect && Uri.TryCreate(address, UriKind.Absolute, out var uri) &&
+                !string.IsNullOrWhiteSpace(uri.Host))
+            {
+                return uri.Host;
+            }
+
+            return address;
+        }
+
+        /// <summary>
+        /// 该规则是否由本机直连上游（原版的 Local / ServerAccelerate）。
+        /// 只有这两类需要在代理侧解析并替换上游端点；其余类型交给上游或按重定向处理。
+        /// </summary>
+        private static bool IsDirectUpstreamRule(AccelerationRule rule)
+            => string.Equals(rule.ProxyType, "Local", StringComparison.OrdinalIgnoreCase)
+               || string.Equals(rule.ProxyType, "ServerAccelerate", StringComparison.OrdinalIgnoreCase);
+
+        /// <summary>判断重定向目标是否为绝对 http(s) 地址（原版 Browser2.IsHttpUrl 的等价实现）。</summary>
+        private static bool IsHttpUrl(string url)
+            => !string.IsNullOrWhiteSpace(url)
+               && (url.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
+                   || url.StartsWith("https://", StringComparison.OrdinalIgnoreCase));
+
+        /// <summary>端口是否已被监听（用于原版「端口占用则换随机端口」的行为）。</summary>
+        private static bool PortInUse(int port)
+        {
+            try
+            {
+                var properties = System.Net.NetworkInformation.IPGlobalProperties.GetIPGlobalProperties();
+                foreach (var endpoint in properties.GetActiveTcpListeners())
+                {
+                    if (endpoint.Port == port) return true;
+                }
+            }
+            catch
+            {
+                // 查询失败时按未占用处理，交由后续启动异常兜底
+            }
+
+            return false;
+        }
+
+        /// <summary>取一个当前空闲的端口（由系统分配后再释放）。</summary>
+        private static int GetRandomUnusedPort()
+        {
+            var listener = new TcpListener(IPAddress.Loopback, 0);
+            try
+            {
+                listener.Start();
+                return ((IPEndPoint)listener.LocalEndpoint).Port;
+            }
+            finally
+            {
+                listener.Stop();
+            }
         }
 
         private Task OnResponse(object sender, SessionEventArgs e)
         {
             Traffic.CountResponse();
 
-            // CONNECT 隧道会话的字节由隧道层原始收发统计（见 OnBeforeTunnelConnect），
-            // 这里只补明文 HTTP，避免同一段流量被记两遍。
-            if (e.HttpClient.ConnectRequest == null)
-            {
-                Traffic.CountBytes(false, ResolveLength(e.HttpClient.Response));
-                Traffic.CountBytes(true, ResolveLength(e.HttpClient.Request));
-            }
+            // 字节数按报文长度统计。
+            // 解密模式下 HTTPS 会话被还原成 HTTP 后才会触发本回调，此时必须按 Content-Length 计入；
+            // 纯隧道透传的会话根本不会触发本回调，其字节由隧道层原始收发事件统计，因此不会重复计数。
+            Traffic.CountBytes(false, ResolveLength(e.HttpClient.Response));
+            Traffic.CountBytes(true, ResolveLength(e.HttpClient.Request));
 
             return Task.CompletedTask;
         }
 
         private async Task OnBeforeTunnelConnect(object sender, TunnelConnectSessionEventArgs e)
         {
-            // 默认纯隧道透传：不改写 TLS，浏览器与源站端到端握手，无需根证书。
+            // 原版：先置为透传，仅命中规则的连接才在下方改为解密。
             e.DecryptSsl = false;
 
             // 隧道层的字节统计。加密载荷无法在 HTTP 层拆包，但 Titanium 在 CONNECT 会话上
@@ -505,35 +641,49 @@ namespace GHA
 
             Traffic.CountTunnel(e.HttpClient.Request.Host);
 
-            var rule = RuleMatcher.FindBest(_rules.Where(r => r.Enable), e.HttpClient.Request.Url);
+            // 隧道阶段用主机名匹配：CONNECT 行没有路径，带路径的规则必须靠这一步才能进入解密。
+            var rule = RuleMatcher.FindBestForTunnel(_rules.Where(r => r.Enable), e.HttpClient.Request.Url);
             if (rule == null) return;
 
-            // 免解密下唯一能对抗「SNI 字符串检测」的手段：只重排 TCP 分段，不动字节。
-            // 解密模式不适用——那时由本地 TLS 栈重新发起握手，分段不会到达 DPI。
+            // 分片只对免解密隧道有意义：解密模式下由本地 TLS 栈重新发起握手，分段不会到达 DPI。
+            // 保留该能力供兼容模式使用，默认（解密）模式下恒不触发。
             if (!_options.DecryptHttps && rule.FragmentClientHello && _options.FragmentClientHelloDelayMs > 0)
             {
                 e.ClientHelloSplitDelayMs = _options.FragmentClientHelloDelayMs;
                 LogFragmentOnce(rule);
             }
 
-            // 上游端点替换在隧道层即可完成，不需要解密：TCP 连到解析出的 IP/镜像，
-            // TLS 握手仍由浏览器与对端完成（SNI 保持原域名）。
-            if (string.Equals(rule.ProxyType, "Local", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(rule.ProxyType, "ServerAccelerate", StringComparison.OrdinalIgnoreCase))
+            if (_options.DecryptHttps)
             {
-                // 镜像规则依赖把 SNI 改写成镜像域名，而 SNI 在 ClientHello 内、只有解密后才能改。
-                // 免证书模式下若仍指向镜像 IP，握手会因 SNI 仍是原域名被重置（实测 RST），
-                // 比直连更差，因此这里直接放行不做改写。
-                if (!_options.DecryptHttps && UsesMirror(rule)) return;
+                // 原版核心：命中规则的连接一律解密，使后续 OnRequest 能读到请求行与 ClientHello，
+                // 从而改写上游端点与 server_name 扩展。未命中规则的连接在上方已返回，保持透传。
+                e.DecryptSsl = true;
 
-                var address = ResolveTargetAddress(rule, e.HttpClient.Request.Host);
-                var ip = await ResolveFirstAsync(address, rule.Port);
-                if (ip != null)
-                    e.HttpClient.UpStreamEndPoint = new IPEndPoint(ip, rule.Port);
+                // 原版同样在这一层顺带改一次上游端点（OnRequest 里还会再判断一次），
+                // 这样即使某个会话不进入 BeforeRequest，端点替换也已经生效。
+                if (IsDirectUpstreamRule(rule))
+                {
+                    var address = ResolveTargetAddress(rule, e.HttpClient.Request.Host);
+                    var ip = await ResolveFirstAsync(address);
+                    if (ip != null && !IPAddress.IsLoopback(ip) && !ip.Equals(IPAddress.Any))
+                        e.HttpClient.UpStreamEndPoint = new IPEndPoint(ip, rule.Port);
+                }
+
+                return;
             }
 
-            // 只有显式开启解密时才终止 TLS（路径重定向 / SNI 改写依赖解密）。
-            e.DecryptSsl = _options.DecryptHttps;
+            // 以下为免证书兼容模式（decryptHttps=false），行为保持此前实现不变。
+            // 镜像规则依赖把 SNI 改写成镜像域名，而 SNI 只有解密后才能改；
+            // 此时若仍指向镜像 IP，握手会因 SNI 仍是原域名被重置（实测 RST），比直连更差，故直接放行。
+            if (UsesMirror(rule)) return;
+
+            if (IsDirectUpstreamRule(rule))
+            {
+                var address = ResolveTargetAddress(rule, e.HttpClient.Request.Host);
+                var ip = await ResolveFirstAsync(address);
+                if (ip != null && !IPAddress.IsLoopback(ip) && !ip.Equals(IPAddress.Any))
+                    e.HttpClient.UpStreamEndPoint = new IPEndPoint(ip, rule.Port);
+            }
         }
 
         /// <summary>每条规则只提示一次分片已生效，避免按连接刷屏。</summary>
@@ -560,110 +710,41 @@ namespace GHA
         }
 
         /// <summary>
-        /// 解析并选出当前可用的目标地址。
+        /// 解析转发目标地址，语义与原版 <c>GetReverseProxyIp</c> 一致：
         ///
-        /// 解析会收集多个来源的候选（显式 DNS → 公共 DNS → 系统 DNS）；不同来源对同一域名
-        /// 可能给出不同的 A 记录，且各地址的可用性随时间变化——实测 github.com 会在
-        /// 「公共 DNS 地址不通、系统 DNS 地址可用」之间反复。因此这里并发探活取最先连通的，
-        /// 而不是盲取第一个。结果按主机名缓存，避免每次 CONNECT 都探测。
-        /// </summary>
-        private async Task<IPAddress?> ResolveFirstAsync(string address, int port = 443)
-        {
-            var key = (_options.Ipv6 ? "6:" : "4:") + address.ToLowerInvariant();
-            if (_addressCache.TryGetValue(key, out var cached) && cached.ExpireAt > DateTime.UtcNow)
-                return cached.Ip;
-
-            var candidates = await DnsResolver.CollectCandidatesAsync(
-                address, ConfiguredDns(), UsePublicDns, _options.Ipv6);
-
-            var usable = new List<IPAddress>();
-            foreach (var ip in candidates)
-            {
-                if (ip == null) continue;
-                if (IPAddress.IsLoopback(ip)) continue;
-                if (ip.Equals(IPAddress.Any) || ip.Equals(IPAddress.IPv6Any)) continue;
-                usable.Add(ip);
-            }
-
-            if (usable.Count == 0) return null;
-
-            // 单候选无需探测（省一次往返）；多候选并发探活，取最先拿到 HTTP 响应的。
-            var chosen = usable.Count == 1 ? usable[0] : await PickResponsiveAsync(usable, port, address);
-
-            // 全部探活失败时退回第一个候选：保留"可能刚好恢复"的机会，而不是直接放弃加速。
-            if (chosen == null) chosen = usable[0];
-
-            _addressCache[key] = (chosen, DateTime.UtcNow.AddMinutes(AddressCacheMinutes));
-            return chosen;
-        }
-
-        /// <summary>
-        /// 并发探测候选地址，返回最先拿到 HTTP 状态行的那个；全部失败返回 null。
+        ///   1. 目标本身就是 IP 字面量且不强制按域名解析 → 直接使用，不查 DNS；
+        ///   2. 配置了自定义 DNS（对应原版 ProxyDNS）→ 只用该 DNS；
+        ///   3. 非 Windows 且处于 hosts 模式 → 用阿里 DNS，避免 hosts 把域名指回本机形成环路；
+        ///   4. 其余情况（Windows 或系统代理模式）→ 用系统 DNS。
         ///
-        /// 判据必须走到 HTTP，TCP 和 TLS 都不够：实测解析结果里混有大量"443 可连、TLS 也能
-        /// 完成握手（0.19 s 左右）、但发什么请求都不返回字节"的地址。只测 TCP 或只测 TLS
-        /// 都会把这类地址选中，表现正是浏览器一直转圈、而端口检测显示正常。
-        /// 证书不做校验——这里只判断"这个地址背后是否真的有一个能应答 HTTP 的服务"。
+        /// 每一级都直接取第一个 A 记录，不做多候选探活、不做缓存——这是原版的行为，
+        /// 也是「命令行可达 / 页面打不开」类问题在两侧表现一致的来源。
         /// </summary>
-        private static async Task<IPAddress?> PickResponsiveAsync(
-            IReadOnlyList<IPAddress> candidates, int port, string sniHost)
+        private async Task<IPAddress?> ResolveFirstAsync(string address)
         {
-            using var cts = new CancellationTokenSource(ProbeTimeoutMs);
-            var pending = new List<Task<IPAddress?>>(candidates.Count);
+            if (string.IsNullOrWhiteSpace(address)) return null;
 
-            foreach (var ip in candidates)
+            var configured = ConfiguredDns();
+
+            if (configured == null && IPAddress.TryParse(address, out var literal))
+                return literal;
+
+            IPAddress[]? servers;
+            if (configured != null)
             {
-                pending.Add(TryHttpAsync(ip, port, sniHost, cts.Token));
+                servers = configured;
+            }
+            else if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows) && _options.IsHostsMode)
+            {
+                servers = DnsResolver.AliDns;
+            }
+            else
+            {
+                servers = null;
             }
 
-            while (pending.Count > 0)
-            {
-                var finished = await Task.WhenAny(pending);
-                var result = await finished;
-                pending.Remove(finished);
-
-                if (result == null) continue;
-
-                cts.Cancel();
-                return result;
-            }
-
-            return null;
-        }
-
-        private static async Task<IPAddress?> TryHttpAsync(
-            IPAddress ip, int port, string sniHost, CancellationToken token)
-        {
-            try
-            {
-                using var tcp = new TcpClient(ip.AddressFamily);
-                await tcp.ConnectAsync(ip, port, token);
-
-                using var ssl = new SslStream(tcp.GetStream(), false, (_, __, ___, ____) => true);
-                await ssl.AuthenticateAsClientAsync(
-                    new SslClientAuthenticationOptions { TargetHost = sniHost }, token);
-
-                var request = $"HEAD / HTTP/1.1\r\nHost: {sniHost}\r\n" +
-                              "User-Agent: GHA-Probe/1.0\r\nAccept: */*\r\nConnection: close\r\n\r\n";
-
-                await ssl.WriteAsync(Encoding.ASCII.GetBytes(request), token);
-                await ssl.FlushAsync(token);
-
-                using var reader = new StreamReader(ssl, Encoding.ASCII, false, 1024, leaveOpen: true);
-                var statusLine = await reader.ReadLineAsync().WaitAsync(token);
-
-                if (string.IsNullOrWhiteSpace(statusLine) ||
-                    !statusLine.StartsWith("HTTP/", StringComparison.OrdinalIgnoreCase))
-                {
-                    return null;
-                }
-
-                return ip;
-            }
-            catch
-            {
-                return null;
-            }
+            var list = await _dns.ResolveAsync(address, servers, _options.Ipv6);
+            return list?.FirstOrDefault();
         }
 
         /// <summary>
