@@ -6,31 +6,16 @@
 
 | # | 分组 | 条目数 | 默认启用 | 徽标 | 数据来源 |
 | --- | --- | --- | --- | --- | --- |
-| 1 | Twitch 直播 | 7 | 0 | T #9146FF | 原版仓库 Mock 数据 |
-| 2 | Origin | 1 | 0 | O #F56C2D | 原版仓库 Mock 数据 |
-| 3 | Uplay | 1 | 0 | U #0070FF | 原版仓库 Mock 数据 |
-| 4 | 公共 CDN | 3 | 3 | C #F5A623 | 本次补充 |
-| 5 | Google 翻译 | 1 | 0 | 译 #4285F4 | 本次补充 |
-| 6 | Spotify | 2 | 0 | ♪ #1DB954 | 本次补充 |
-| 7 | 国外验证平台 | 3 | 3 | ✓ #8B5CF6 | 本次补充 |
-| 8 | Github | 3 | 3 | G #6E7681 | 原版仓库 Mock 数据 |
-| 9 | Roblox | 2 | 0 | R #E2231A | 本次补充 |
-| 10 | Mod.io | 2 | 0 | M #0EA5E9 | 本次补充 |
-| — | **合计** | **25** | **9** | — | — |
+| 1 | Origin | 1 | 0 | O #F56C2D | 原版仓库 Mock 数据 |
+| 2 | Uplay | 1 | 0 | U #0070FF | 原版仓库 Mock 数据 |
+| 3 | 公共 CDN | 3 | 3 | C #F5A623 | 本次补充 |
+| 4 | 国外验证平台 | 3 | 3 | ✓ #8B5CF6 | 本次补充 |
+| 5 | Github | 3 | 3 | G #6E7681 | 原版仓库 Mock 数据 |
+| 6 | Roblox | 2 | 0 | R #E2231A | 本次补充 |
+| 7 | Mod.io | 2 | 0 | M #0EA5E9 | 本次补充 |
+| — | **合计** | **15** | **9** | — | — |
 
 ## 二、逐条明细
-
-### Twitch 直播（7 项，默认启用 0 项）
-
-| 条目 | 匹配域名 | 转发目标 | 端口 | 默认 | 来源 |
-| --- | --- | --- | --- | --- | --- |
-| Twitch 直播网页加载 | twitch.tv | twitch.rmbgame.net | 443 | — | 原版 |
-| Twitch 直播聊天 | irc-ws.chat.twitch.tv | 直连（原域名） | 443 | — | 原版 |
-| Twitch 登录 | passport.twitch.tv | 直连（原域名） | 443 | — | 原版 |
-| Twitch 第三方关联登录 | id.twitch.tv | 直连（原域名） | 443 | — | 原版 |
-| Twitch 直播掉宝服务(1) | countess.twitch.tv | 直连（原域名） | 443 | — | 原版 |
-| Twitch 直播掉宝服务(2) | video-edge-d6c541.pdx01.abs.hls.ttvnw.net、hls.ttvnw.net | 直连（原域名） | 443 | — | 原版 |
-| Twitch 直播掉宝服务(3) | pubsub-edge.twitch.tv | 直连（原域名） | 443 | — | 原版 |
 
 ### Origin（1 项，默认启用 0 项）
 
@@ -51,19 +36,6 @@
 | 公共 CDN (jsDelivr) | cdn.jsdelivr.net、fastly.jsdelivr.net、gcore.jsdelivr.net | 直连（原域名） | 443 | ✅ | 补充 |
 | 公共 CDN (UNPKG) | unpkg.com | 直连（原域名） | 443 | ✅ | 补充 |
 | 公共 CDN (cdnjs / ASP.NET) | cdnjs.cloudflare.com、ajax.aspnetcdn.com、code.jquery.com、stackpath.bootstrapcdn.com | 直连（原域名） | 443 | ✅ | 补充 |
-
-### Google 翻译（1 项，默认启用 0 项）
-
-| 条目 | 匹配域名 | 转发目标 | 端口 | 默认 | 来源 |
-| --- | --- | --- | --- | --- | --- |
-| Google 翻译 | translate.googleapis.com、translate.google.com、translate.googleusercontent.com | 直连（原域名） | 443 | — | 补充 |
-
-### Spotify（2 项，默认启用 0 项）
-
-| 条目 | 匹配域名 | 转发目标 | 端口 | 默认 | 来源 |
-| --- | --- | --- | --- | --- | --- |
-| Spotify 网页 | open.spotify.com、spotify.com、open-exp.spotify.com | 直连（原域名） | 443 | — | 补充 |
-| Spotify 客户端接口 | api.spotify.com、spclient.wg.spotify.com、apresolve.spotify.com、gew1-spclient.spotify.com | 直连（原域名） | 443 | — | 补充 |
 
 ### 国外验证平台（3 项，默认启用 3 项）
 
@@ -97,12 +69,12 @@
 
 ## 三、需要你确认的 6 处判断
 
-1. **第三方镜像归属**：`Twitch 网页`、`Origin`、`Uplay` 的转发目标沿用原版 `*.rmbgame.net` 镜像。实测这些域名可解析且 443 可连通，但属于原作者/第三方服务器，长期可用性不由本项目保证。若你希望完全不依赖第三方，可将 `forwardDomainName` 置空（程序会回退为直连原域名 + 自定义 DNS + 去除 SNI）。
+1. **第三方镜像归属**：`Origin`、`Uplay` 的转发目标沿用原版 `*.rmbgame.net` 镜像。实测这些域名可解析且 443 可连通，但属于原作者/第三方服务器，长期可用性不由本项目保证。若你希望完全不依赖第三方，可将 `forwardDomainName` 置空（程序会回退为直连原域名 + 自定义 DNS + 去除 SNI）。
 2. **`github.rmbgame.net` 已失效**（DNS 无记录），因此 `Github` 三个条目改为直连，未沿用原版镜像。
-3. **`twitchchat.rmbgame.net` 443 不可连通**，`Twitch 直播聊天` 改为直连。原版 `Twitch 登录` 等条目硬编码了 2019 年的 AWS IP，已统一改为直连，避免 IP 失效导致打不开。
+3. **`Github Raw(图片加载)` 的首域名 `githubusercontent.com` 无 DNS 记录**，实际可达的是规则内第二条 `raw.github.com`；连通性检测会按域名顺序回退，任一条可达即算该项目可用。
 4. **`Google reCAPTCHA`** 采用重定向到 `https://www.recaptcha.net`（原版做法），仅对 `www.google.com/recaptcha`、`www.gstatic.com/recaptcha` 路径生效，不影响 Google 搜索等其他页面。
-5. **补充分组的域名**（公共 CDN、Google 翻译、Spotify、Roblox、Mod.io）由我按各平台常用域名整理，原版仓库无对应数据，需你确认是否与实际使用场景一致、是否需要增删。
-6. **分组图标**：原版图标由云端按 ImageId 下发，离线版改为品牌色圆角块 + 标识字符（T/O/U/C/译/♪/✓/G/R/M），非官方 Logo。若需要真实 Logo，需你提供图标文件或授权来源。
+5. **补充分组的域名**（公共 CDN、国外验证平台、Roblox、Mod.io）由我按各平台常用域名整理，原版仓库无对应数据，需你确认是否与实际使用场景一致、是否需要增删。`Twitch 直播`、`Google 翻译`、`Spotify` 三个分组已按要求整组移除。
+6. **分组图标**：原版图标由云端按 ImageId 下发，离线版改为品牌色圆角块 + 标识字符（O/U/C/✓/G/R/M），非官方 Logo。若需要真实 Logo，需你提供图标文件或授权来源。
 
 ## 四、规则匹配与生效方式（便于判断数据是否合理）
 

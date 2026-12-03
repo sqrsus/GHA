@@ -47,7 +47,7 @@ namespace SteamTools.Accelerator
 
         public bool ProxyRunning => _proxy.ProxyRunning;
 
-        /// <summary>运行期流量统计，界面「流量统计」直接读取其快照。</summary>
+        /// <summary>运行期流量统计（连接 / 请求 / 字节），对外提供只读快照。</summary>
         public TrafficStatistics Traffic { get; } = new TrafficStatistics();
 
         public IReadOnlyCollection<AccelerationRule> Rules => _rules;

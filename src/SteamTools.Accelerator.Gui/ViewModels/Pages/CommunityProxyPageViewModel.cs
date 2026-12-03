@@ -1,24 +1,35 @@
 using System;
-using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Windows.Input;
+using Avalonia.Media;
 using SteamTools.Accelerator.Gui;
-using SteamTools.Accelerator.Gui.Models;
 using System.Application.Services;
 using System.Application.Settings;
 
 namespace System.Application.UI.ViewModels
 {
     /// <summary>
-    /// 「网络加速」页面视图模型：承载运行状态、概览统计与快捷操作。
-    /// 数据与「加速 → 加速服务」共用同一个 ProxyService，页面只做概览粒度呈现。
+    /// 网络加速页面视图模型（单页形态）：承载标题区操作与「加速服务 / 网络检测」两个标签页。
+    /// 加速服务由 <see cref="AccelerateServiceViewModel"/> 负责，未启动时为分组主从列表，
+    /// 启动后切换为运行态面板；网络检测由 <see cref="AccelerateNetworkTestViewModel"/> 负责。
     /// </summary>
     public class CommunityProxyPageViewModel : INotifyPropertyChanged
     {
+        private int _activeTab;
+
         public static CommunityProxyPageViewModel Instance { get; } = new CommunityProxyPageViewModel();
 
         public CommunityProxyPageViewModel()
         {
+            Service = new AccelerateServiceViewModel();
+            NetworkTest = new AccelerateNetworkTestViewModel();
+
+            SelectTabCommand = new DelegatingCommand(param =>
+            {
+                if (param == null || !int.TryParse(param.ToString(), out var index)) return;
+                ActiveTab = index;
+            });
+
             StartProxyButton_Click = new DelegatingCommand(async param =>
             {
                 var start = param == null || !string.Equals(param.ToString(), "False", StringComparison.OrdinalIgnoreCase);
@@ -35,7 +46,7 @@ namespace System.Application.UI.ViewModels
                 }
             });
 
-            // 一键加速：勾选全部规则后直接启动，对应工具栏主按钮。
+            // 一键加速：勾选全部规则后直接启动，对应标题区主按钮。
             OneKeyAccelerateCommand = new DelegatingCommand(async () =>
             {
                 ProxyService.Current.EnableAll();
@@ -95,24 +106,42 @@ namespace System.Application.UI.ViewModels
             ProxyService.Current.PropertyChanged += OnProxyServiceChanged;
         }
 
-        /// <summary>分组列表，供概览页的分组快捷开关使用。</summary>
-        public ObservableCollection<ProxyGroup> Groups => ProxyService.Current.ProxyDomainsList;
+        /// <summary>当前标签页：0 加速服务、1 网络检测。</summary>
+        public int ActiveTab
+        {
+            get => _activeTab;
+            set
+            {
+                if (_activeTab == value) return;
+                _activeTab = value;
+                OnPropertyChanged(nameof(IsServiceTab));
+                OnPropertyChanged(nameof(IsNetworkTab));
+            }
+        }
 
-        public int GroupCount => ProxyService.Current.GroupCount;
+        public bool IsServiceTab => _activeTab == 0;
 
-        public int RuleCount => ProxyService.Current.RuleCount;
+        public bool IsNetworkTab => _activeTab == 1;
 
-        public int EnabledCount => ProxyService.Current.EnabledCount;
+        public AccelerateServiceViewModel Service { get; }
 
-        public string EnabledSummary => $"已启用 {EnabledCount} / {RuleCount} 条规则，共 {GroupCount} 个分组";
+        public AccelerateNetworkTestViewModel NetworkTest { get; }
 
-        public bool IsEmpty => GroupCount == 0;
+        public bool IsRunning => ProxyService.Current.ProxyStatus;
 
-        /// <summary>当前代理模式文案。</summary>
+        public bool IsStopped => !IsRunning;
+
+        public string StatusText => IsRunning ? "加速运行中" : "未启动";
+
+        public IBrush StatusBrush => new SolidColorBrush(Color.Parse(IsRunning ? "#22C55E" : "#6B7280"));
+
+        public bool IsEnableScript => ProxyService.Current.IsEnableScript;
+
         public string ModeText => ProxySettings.EnableWindowsProxy.Value ? "系统代理" : "本地加速(Hosts)";
 
-        /// <summary>原版为 macOS 专用按钮，此版本恒不可见，保留控件以维持布局一致。</summary>
-        public bool IsMacOS => false;
+        public string EnabledSummary => $"已启用 {ProxyService.Current.EnabledCount} / {ProxyService.Current.RuleCount} 条规则";
+
+        public ICommand SelectTabCommand { get; }
 
         public ICommand StartProxyButton_Click { get; }
 
@@ -146,15 +175,17 @@ namespace System.Application.UI.ViewModels
         {
             switch (e.PropertyName)
             {
+                case nameof(ProxyService.ProxyStatus):
+                    OnPropertyChanged(nameof(IsRunning));
+                    OnPropertyChanged(nameof(IsStopped));
+                    OnPropertyChanged(nameof(StatusText));
+                    OnPropertyChanged(nameof(StatusBrush));
+                    break;
                 case nameof(ProxyService.EnabledCount):
-                    OnPropertyChanged(nameof(EnabledCount));
                     OnPropertyChanged(nameof(EnabledSummary));
                     break;
-                case nameof(ProxyService.GroupCount):
-                    OnPropertyChanged(nameof(GroupCount));
-                    OnPropertyChanged(nameof(RuleCount));
-                    OnPropertyChanged(nameof(EnabledSummary));
-                    OnPropertyChanged(nameof(IsEmpty));
+                case nameof(ProxyService.IsEnableScript):
+                    OnPropertyChanged(nameof(IsEnableScript));
                     break;
             }
         }

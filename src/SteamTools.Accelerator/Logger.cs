@@ -3,7 +3,7 @@ using System.Collections.Generic;
 
 namespace SteamTools.Accelerator
 {
-    /// <summary>单条运行日志，供界面「加速日志」列表直接绑定。</summary>
+    /// <summary>单条运行日志，可被界面或诊断工具直接绑定展示。</summary>
     public sealed class LogEntry
     {
         public LogEntry(DateTime time, string level, string message)
@@ -29,7 +29,7 @@ namespace SteamTools.Accelerator
     /// <summary>
     /// 轻量控制台日志，替代原项目中的 Log / Toast 依赖。
     /// 除写控制台外，同时保留最近若干条到内存环形缓冲，并对外抛出 <see cref="Written"/>，
-    /// 界面据此实时展示「加速日志」，无需再去读日志文件。
+    /// 订阅者（诊断工具或后续界面）可实时取用，无需再去读日志文件。
     /// </summary>
     public static class Logger
     {

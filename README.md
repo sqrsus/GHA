@@ -1,6 +1,6 @@
 # 网络加速器（独立版）
 
-本目录是从 [BeyondDimension/SteamTools](https://github.com/BeyondDimension/SteamTools) v2.6.7（commit `0286ed1`）中剥离出的**仅网络加速**可编译运行版本，并在其上做了页面重构：只保留「网络加速」「加速」两个页面，移除游戏加速与全部 Steam 相关规则、文案与配置。原始仓库完整保留在同级的 `../SteamTools/`，未做任何修改。
+本目录是从 [BeyondDimension/SteamTools](https://github.com/BeyondDimension/SteamTools) v2.6.7（commit `0286ed1`）中剥离出的**仅网络加速**可编译运行版本，并在其上做了页面重构：合并为单页界面，只保留「加速服务」「网络检测」两个标签，移除游戏加速与全部 Steam 相关规则、文案与配置。原始仓库完整保留在同级的 `../SteamTools/`，未做任何修改。
 
 ## 一、原项目网络加速功能分析
 
@@ -83,23 +83,19 @@ SteamTools-Accelerator/
     │   ├── rules.json
     │   └── scripts/basics.js
     ├── SteamTools.Accelerator.Gui/ # 图形界面（复用原版加速界面）
-    │   ├── Program.cs              # GUI 入口 + --check / --check-start / --render / --page / --tab 自检
+    │   ├── Program.cs              # GUI 入口 + --check / --check-start / --shot / --tab 自检
     │   ├── App.axaml(.cs)          # 主题与样式装配、日志重定向、启动参数应用
-    │   ├── Views/MainWindow.axaml(.cs)                    # 顶部导航 + 两个页面容器
-    │   ├── Views/Pages/CommunityProxyPage.axaml(.cs)      # 网络加速页（概览 + 分组快捷开关）
-    │   ├── Views/Pages/AcceleratePage.axaml(.cs)          # 加速页（四个标签）
-    │   ├── Views/Pages/Accelerate/Accelerate_LogPage.axaml(.cs)          # 加速日志
-    │   ├── Views/Pages/Accelerate/Accelerate_TrafficPage.axaml(.cs)      # 流量统计
+    │   ├── Views/MainWindow.axaml(.cs)                    # 单页窗口，直接承载网络加速页
+    │   ├── Views/Pages/CommunityProxyPage.axaml(.cs)      # 网络加速页（标题区 + 加速服务/网络检测）
+    │   ├── Views/Pages/Accelerate/Accelerate_ServicePage.axaml(.cs)      # 加速服务（主从列表 + 运行态）
     │   ├── Views/Pages/Accelerate/Accelerate_NetworkTestPage.axaml(.cs)  # 网络检测
-    │   ├── Views/Pages/Accelerate/Accelerate_ServicePage.axaml(.cs)      # 加速服务
     │   ├── Views/Windows/CommunityProxyPage/ProxySettingsWindow.axaml(.cs) # 加速设置窗口（移植）
     │   ├── Views/MessageWindow.axaml(.cs)                 # 轻量提示窗口
-    │   ├── ViewModels/MainWindowViewModel.cs              # 页面路由与状态灯
-    │   ├── ViewModels/Pages/CommunityProxyPageViewModel.cs
-    │   ├── ViewModels/Pages/AcceleratePageViewModel.cs     # 标签切换与子视图模型
-    │   ├── ViewModels/Pages/Accelerate/Accelerate{Log,Traffic,NetworkTest,Service}ViewModel.cs
+    │   ├── ViewModels/Pages/CommunityProxyPageViewModel.cs # 标题区命令 + 标签切换
+    │   ├── ViewModels/Pages/Accelerate/Accelerate{NetworkTest,Service}ViewModel.cs
     │   ├── ViewModels/Windows/ProxySettingsWindowViewModel.cs
-    │   ├── AcceleratorHost.cs      # 界面 ⇄ 核心服务桥接（配置、启停、证书、hosts、流量快照）
+    │   ├── Net/ConnectivityProbe.cs # 连通性探测（DNS 解析 + TCP 443），两处共用
+    │   ├── AcceleratorHost.cs      # 界面 ⇄ 核心服务桥接（配置、启停、证书、hosts）
     │   ├── Command.cs              # 轻量 ICommand
     │   ├── Compat/                 # 原项目同名命名空间兼容层（R / ProxySettings / ProxyService）
     │   ├── Models/ProxyGroup.cs    # 分组、规则项、三态全选
@@ -113,12 +109,13 @@ SteamTools-Accelerator/
 ## 四、图形界面（GUI）
 
 ### 1. 复用方式
-界面基于原项目 `ST.Client.Desktop.Avalonia` 的目录约定与样式体系（`Views/Pages/*`、`Views/Windows/<页面>/*`、`ViewModels/Pages/*`），复用其主题、控件样式与分组列表逻辑；页面内容按「两页 + 四标签」重新组织，不再保留游戏加速与 Steam 相关内容：
+界面基于原项目 `ST.Client.Desktop.Avalonia` 的目录约定与样式体系（`Views/Pages/*`、`Views/Windows/<页面>/*`、`ViewModels/Pages/*`），复用其主题、控件样式与分组列表逻辑；页面按「单页 + 两个标签」重组，不再保留游戏加速与 Steam 相关内容：
 
 | 移植对象 | 原路径 | 处理方式 |
 | --- | --- | --- |
-| 网络加速页 | `Application/UI/Views/Pages/CommunityProxyPage.axaml` | 保留目录与命名，内容改为概览 + 分组快捷开关 |
-| 加速页 | 原项目无对应页面 | 新增 `Views/Pages/AcceleratePage.axaml` + `Views/Pages/Accelerate/*` |
+| 网络加速页（标题区） | `Application/UI/Views/Pages/CommunityProxyPage.axaml` | 保留目录与命名，标题区控件沿用原版的 CommandBar 布局改为按钮组 |
+| 平台加速标签页 | 同上（`ListBox.metro` 分组列表 + 右侧条目列表） | `加速服务` 未启动时的两栏主从视图，结构与控件对齐原版 |
+| 运行态面板 | 同上（`已加速` + 已启用项目/脚本 + 停止加速） | `加速服务` 启动后切换为运行态，并给每个项目加连通性检测 |
 | 设置窗口 | `.../Windows/CommunityProxyPage/ProxySettingsWindow.axaml` | 原样保留（系统代理地址、自定义 DNS、Socks5、二级代理） |
 | 主题与控件样式 | `Application/UI/Styles/*` | 直接复制 `ThemeAccent/ThemeDark/DrawingSvg/Settings/Controls/{Border,Button,CheckBox,ListBox,ToggleSwitch,FontSizes,Separator,PathIcon}` |
 | 滚动文字控件 | `Views/Controls/ScrollingTextBlock.cs` | 源码复制 |
@@ -154,8 +151,9 @@ ProxyService.Current（运行状态、分组、计时）
 | 启用脚本 开关 | `ProxyService.IsEnableScript` | 启动时决定是否 `ScriptManager.Load(scripts)`，并影响运行页脚本面板显示 |
 | 本地加速(Hosts) / 系统代理 | `ProxySettings.EnableWindowsProxy`（`Value` 与 `!Value`） | 启动前写入 `AcceleratorOptions.Mode`（`hosts` / `system`） |
 | 分组列表 + 三态复选框 | `ProxyService.ProxyDomainsList` / `SelectGroup` / `ThreeStateEnable` | 由 `rules.json` 按 `group` 字段聚合；勾选直接改 `AccelerationRule.Enable` |
-| 右侧规则列表 | `#items.SelectedItem.ObservableItems` | 展示该组规则名与首个匹配域名 |
-| 已加速面板 | `EnableProxyDomains` / `EnableProxyScripts` / `AccelerateTime` | 运行态只读展示，计时由 `DispatcherTimer` 每秒递增 |
+| 右侧规则列表 | `SelectGroup.ObservableItems` | 展示该组规则名、匹配域名与转发目标 |
+| 已加速面板 | `EnabledItems` / `EnabledScripts` / `AccelerateTime` | 启动时按已启用规则重建列表，计时由 `DispatcherTimer` 每秒递增 |
+| 项目连通性检测 | `TestCommand` → `ConnectivityProbe` | 逐个主机名做 DNS 解析 + 443 端口 TCP 连接并计时（3 秒超时） |
 | 网络加速设置 | `ProxySettingsCommand` | 打开 `ProxySettingsWindow`；关闭时回写 `appsettings.json` |
 | 安装/删除证书、打开证书目录 | `SetupCertificateCommand` / `DeleteCertificateCommand` / `OpenCertificateDirCommand` | `AcceleratorService.EnsureCertificate()` / `DeleteCertificate()`（新增的公开方法，复用同一 `SetupCertificate` 实现） |
 | 编辑 / 打开 / 重置 hosts | `EditHostsFileCommand` 等 | `HostsFileService` 的路径与 `RemoveHostsByTag()` |
@@ -164,25 +162,20 @@ ProxyService.Current（运行状态、分组、计时）
 
 配置文件与规则、脚本与核心项目**共用同一份**（GUI 工程通过 `Link` 引用 `../SteamTools.Accelerator/{appsettings.json,rules.json,groups.json,scripts}`），发布后与 exe 同目录。日志写入 `accelerator.log`（WinExe 无控制台，已重定向）。
 
-### 3. 界面形态（顶部两页 + 加速页四标签）
+### 3. 界面形态（单页 + 两个标签）
 
-左侧品牌 + 顶部横向导航（网络加速 / 加速）+ 右侧状态灯（未启动 / 加速运行中）。两个页面同时只显示一个，由 `Panel` 承载可见性，页面视图模型只负责自身内容。
+窗口只有一个页面，顶部标题区（图标 + 名称 + 状态灯 + 「一键加速 / 停止加速 / 刷新 / 加速设置 / ⋯」），下方是两个标签页：
 
 ```
-MainWindow ─┬─ 网络加速  CommunityProxyPage
-            └─ 加速      AcceleratePage ─┬─ 加速日志
-                                          ├─ 流量统计
-                                          ├─ 网络检测
-                                          └─ 加速服务
+MainWindow ── CommunityProxyPage ─┬─ 加速服务   Accelerate_ServicePage
+                                  └─ 网络检测   Accelerate_NetworkTestPage
 ```
 
-- **网络加速**：标题区（名称、作者、说明）+ 运行状态条（已加速计时、加速模式、脚本注入、已启用统计）+ 4 张概览卡（加速分组 / 规则条数 / 已启用 / 运行状态）+ 分组快捷开关列表，勾选即改 `AccelerationRule.Enable`。
-- **加速日志**：`Logger.Buffer` 的环形缓冲（上限 1000 条，界面保留最近 500 条），带时间、级别着色、暂停与清空；新条目经 `Dispatcher.UIThread.Post` 追加并自动滚到底部。
-- **流量统计**：每秒从 `TrafficStatistics` 取快照，展示活动连接、累计连接、隧道连接、请求数、上传、下载 6 张指标卡与「命中域名 Top 10」；页面明确标注免解密模式下的统计口径。
-- **网络检测**：8 个常见目标域名，嵌套 DNS 解析 + 对 443 端口建 TCP 连接并计时（3 秒超时），显示解析地址与连通状态。
-- **加速服务**：完整的「分组 → 条目」列表，三态复选框、品牌色徽标、匹配域名与转发目标，配「全选 / 全不选 / 刷新 / 加速设置」。
+- **加速服务（未启动）**：两栏主从视图，对齐原版平台加速标签页——左侧 `ListBox.metro` 分组列表（三态复选框、品牌色徽标、启用计数），右侧显示选中分组的条目（「全选」复选框、规则名、匹配域名、转发目标），配「全选 / 全不选 / 刷新 / 加速设置」。
+- **加速服务（已启动）**：整块切换为运行态面板——`已加速 hh:mm:ss` + 当前加速模式 + 「已启用的加速项目」清单（每项含解析地址与连通性结果）+「已启用的脚本」+ 底部「停止加速」。连通性**只在用户点「开始检测」时执行**，逐条项目按规则域名顺序探测，任一域名可达即算该项目建设连通。
+- **网络检测**：7 个常用目标域名，DNS 解析 + 对 443 端口建 TCP 连接并计时（3 秒超时），显示解析地址与连通状态。
 
-三个页面共用同一份 `rules.json` / `groups.json` 与同一个 `ProxyService.Current`：网络加速页做概览与快捷开关，加速服务页做逐条维护，两处勾选实时同步。游戏加速标签与所有 Steam 相关规则、分组、图标、文案均已移除。
+两个标签共用同一份 `rules.json` / `groups.json` 与同一个 `ProxyService.Current`，顶部「一键加速」= 勾选全部规则后启动，按钮文字随运行状态在「一键加速 / 停止加速」之间切换。
 
 ## 四·五、规则数据
 
@@ -193,7 +186,7 @@ MainWindow ─┬─ 网络加速  CommunityProxyPage
 | `rules.json` | 加速条目：`name`、`group`、`enable`、`domainNames`、`forwardDomainName`/`forwardDomainIP`、`redirect`、`port`、`hosts` 等 |
 | `groups.json` | 分组元数据：`name`、`icon`（徽标字符）、`color`、`order`、`category`；替代原项目云端下发的 `AccelerateProjectGroupDTO` |
 
-当前数据集：**10 个分组、25 条规则、默认启用 9 条**（已删除「Steam 服务」分组及其 5 条 Steam 规则）。逐条清单与待确认事项见 `docs/rules-review.md`（由脚本从上述两个 JSON 生成，与运行数据一致）。
+当前数据集：**7 个分组、15 条规则、默认启用 9 条**（已删除「Steam 服务」分组及其 5 条 Steam 规则，以及「Twitch 直播」「Google 翻译」「Spotify」三个分组共 10 条规则）。逐条清单与待确认事项见 `docs/rules-review.md`（由脚本从上述两个 JSON 生成，与运行数据一致）。
 
 要点：
 
@@ -222,7 +215,7 @@ dotnet publish src/SteamTools.Accelerator.Gui/SteamTools.Accelerator.Gui.csproj 
 参数：`--config <path>`、`--mode system|hosts`、`--port <n>`、`--rules <path>`、`--scripts <dir>`、`--no-hosts`。
 `run` 启动后按 Ctrl+C 退出并恢复 hosts / 系统代理。
 
-GUI 运行方式：解压 `publish/SteamTools.Accelerator.Gui-win-x64.zip`，双击 `SteamTools.Accelerator.Gui.exe`。命令行自检参数：`--check`（加载 XAML）、`--check-start`（启动链路 + 端口探测后停止）、`--render`（离屏渲染为 PNG）、`--page=<0|1>` / `--tab=<0..3>`（指定启动页面与标签）、`--autostart`（启动后直接开启加速，便于核验日志与流量数据）。
+GUI 运行方式：解压 `publish/SteamTools.Accelerator.Gui-win-x64.zip`，双击 `SteamTools.Accelerator.Gui.exe`。命令行自检参数：`--check`（加载 XAML）、`--check-start`（启动链路 + 端口探测后停止）、`--shot`（实机窗口截图）、`--tab=<0|1>`（指定启动标签：0 加速服务、1 网络检测）、`--autostart`（启动后直接开启加速，便于核验运行态）、`--probe`（配合 `--autostart` 自动触发一次连通性检测）。
 
 ## 五·五、免证书模式（`decryptHttps: false`，默认）
 
@@ -236,33 +229,33 @@ GUI 运行方式：解压 `publish/SteamTools.Accelerator.Gui-win-x64.zip`，双
 | --- | --- | --- |
 | 域名匹配 + 自定义 DNS + 替换上游 IP（直连换 IP） | ✅ | ✅ |
 | 实测结果 | `https://github.com` 200、`https://unpkg.com` 200、`http://example.com` 200 | 同上 |
-| 第三方镜像规则（Twitch 网页、Origin、Uplay） | ❌ 自动跳过，回落直连 | ✅ |
+| 第三方镜像规则（Origin、Uplay） | ❌ 自动跳过，回落直连 | ✅ |
 | 路径重定向（reCAPTCHA → recaptcha.net） | ❌ | ✅ |
 | 脚本注入 | ❌ | ✅ |
 | SNI 改写 / 删除 | ❌（SNI 在 ClientHello 内，非解密不可改） | ✅ |
 
 **镜像规则为何在免证书模式下必然失效（实测依据）**：`openssl s_client -connect <镜像IP>:443` 时，
-`-servername twitch.rmbgame.net` 握手成功（拿到镜像自身证书），而 `-servername twitch.tv` 与
+`-servername originakamaidownload.rmbgame.net` 握手成功（拿到镜像自身证书），而 `-servername origin-a.akamaihd.net` 与
 `-noservername` 都被 `write:errno=104` 直接重置。即镜像只接受自身 SNI，而原域名 SNI 会被链路重置；
 指向镜像 IP 但保持原 SNI 会立刻断开，比直连更差，所以代码在免解密模式下对镜像规则直接放行（不做改写）。
 
-**取舍**：要 Twitch、Origin、Uplay 这类镜像加速，必须让程序解密 HTTPS、即必须安装根证书；只要 GitHub、公共 CDN、
-Spotify、翻译等「换 IP 直连」类加速，则不需要证书。切换方式：把 `appsettings.json` 的 `"decryptHttps"` 改为 `true`
+**取舍**：要 Origin、Uplay 这类镜像加速，必须让程序解密 HTTPS、即必须安装根证书；只要 GitHub、公共 CDN
+等「换 IP 直连」类加速，则不需要证书。切换方式：把 `appsettings.json` 的 `"decryptHttps"` 改为 `true`
 （或界面「加速设置」中的「解密 HTTPS（需安装根证书）」开关），启动时即会生成并请求信任根证书。
 
 ## 六、验证结果
 
 - `dotnet build SteamTools.Accelerator.sln -c Release`：**Build succeeded，0 错误**（警告全部来自 FluentAvalonia 源码与 RID 提示，不影响构建）。
-- 控制台版 `check`：配置、规则、脚本解析通过（25 条规则、1 个脚本）。
+- 控制台版 `check`：配置、规则、脚本解析通过（15 条规则、1 个脚本）。
 - 控制台版 `run --port 26502`：端口成功监听（`0.0.0.0:26502`），经代理请求 `http://example.com` 返回 HTTP 200。
-- GUI `--check`：`CHECK_OK`，主窗口、网络加速页与加速页四标签均成功构造，样式与 `StaticResource` 全部解析。
+- GUI `--check`：`CHECK_OK`，主窗口与网络加速页（含加速服务/网络检测两个标签）均成功构造，样式与 `StaticResource` 全部解析。
 - GUI `--check-start`：`MODE=system PORT=26501`、`START=True`、`LISTEN_127_0_0_1_26501=True`、停止后 `RUNNING_AFTER_STOP=False`，系统代理注册表前后一致（`ProxyEnable=0`）。
-- **页面实机核验**（`--page` / `--tab` / `--autostart` 启动后截屏）：
-  - 网络加速页：`已启用 9 / 25 条规则，共 10 个分组`，分组列表从 Twitch 起，无 Steam 分组。
-  - 加速日志页：启动后即出 7 条日志（免证书模式说明、镜像规则跳过告警、系统代理已设置、代理已启动），级别着色与暂停/清空按钮正常。
-  - 流量统计页：启动加速并制造流量后为 `活动连接 4 / 累计连接 7 / 隧道连接 4 / 请求数 3 / 上传 0 B / 下载 3.87 KB`（上传为 0 是因为探测用的都是无正文的 GET），Top 域名列出 `example.com`、`github.com`、`neverssl.com`、`edge.microsoft.com`、`twitch.tv`。
-  - 网络检测页：点击「开始检测」后 8 个域名全部返回解析地址与耗时（`完成：4 / 8 个域名可连通`），不可达项显示「连接超时」。
-  - 加速服务页：Twitch 展开显示 7 条，目标列区分镜像域名与「直连」，`0/7 项已启用`、`3/3 项已启用` 等计数与数据一致，无 Steam 条目。
+- **实机核验**（`--tab` / `--autostart` / `--probe` 启动后截屏）：
+  - 加速服务（未启动）：`已启用 9 / 15 条，共 7 个分组`，左侧分组为 Origin、Uplay、公共 CDN、国外验证平台、Github、Roblox、Mod.io；右侧显示选中分组条目（名称 / 匹配域名 / 转发目标），点选左侧分组后右侧同步切换。
+  - 加速服务（已启动）：标题区按钮变为「停止加速」，状态灯转绿显示「加速运行中」，运行态面板显示 `已加速 00:00:09`、`当前加速模式：系统代理`、9 个已启用项目与「已启用的脚本」。
+  - 项目连通性检测：点「开始检测」后逐项给出解析地址与耗时，实测 `完成：8 / 9 个项目可连通`（`Github Gist` 为连接超时）；`Github Raw` 首域名不可达时自动回退到规则内其他域名，结果正常。
+  - 网络检测：7 个目标域名均返回解析地址与耗时，失败项显示「连接超时」。
+  - 标签切换：实机点击「网络检测」后页面与 `--tab=1` 启动的渲染结果逐像素一致。
 - 免证书模式（`decryptHttps=false`）：`--check-start` 后 `certs` 目录**不存在**、`Cert:\CurrentUser\Root|My` 中 `Accelerator Certificate Authority` 数量为 **0**，端口监听与系统代理写入/还原均正常；经代理实测 `https://github.com`、`http://example.com` 可达，镜像类域名在当前网络下直连不通（属预期）。
 
 ## 七、已知限制

@@ -48,20 +48,6 @@ namespace SteamTools.Accelerator.Gui
 
         public static bool IsRunning => _service != null && _service.ProxyRunning;
 
-        /// <summary>读取当前代理实例的流量快照；未启动时返回 false。</summary>
-        public static bool TryGetTraffic(out TrafficSnapshot snapshot)
-        {
-            var service = _service;
-            if (service == null)
-            {
-                snapshot = default;
-                return false;
-            }
-
-            snapshot = service.Traffic.Snapshot();
-            return true;
-        }
-
         /// <summary>从磁盘加载配置与规则；失败时回退到内置默认值。</summary>
         public static void Load()
         {
