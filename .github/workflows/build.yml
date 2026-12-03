@@ -1,0 +1,168 @@
+name: build
+
+# 触发条件：
+#   1. 推送到 main / master 分支
+#   2. 推送 v* 形式的 tag（会额外创建 GitHub Release）
+#   3. 针对 main / master 的 Pull Request（仅编译校验，不发布 Release）
+#   4. 手动触发（Actions 页面 Run workflow）
+# 文档与 Markdown 改动不触发编译；tag 推送不受 paths-ignore 影响。
+on:
+  push:
+    branches:
+      - main
+      - master
+    tags:
+      - 'v*'
+    paths-ignore:
+      - 'docs/**'
+      - '**/*.md'
+      - '.gitignore'
+  pull_request:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+
+# 同一分支的新提交会取消上一次未完成的构建，避免排队等待
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_VERSION: '8.0.x'
+  CONFIGURATION: Release
+  RID: win-x64
+  DOTNET_NOLOGO: 'true'
+  DOTNET_CLI_TELEMETRY_OPTOUT: 'true'
+  DOTNET_SKIP_FIRST_TIME_EXPERIENCE: 'true'
+
+jobs:
+  build:
+    name: 编译与打包
+    runs-on: windows-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      # 项目为 net8.0，GUI 使用 Avalonia 0.10.12；runner 自带的 SDK 版本不保证，
+      # 这里显式指定 8.0.x，避免未来 windows-latest 镜像默认切到更高版本导致行为漂移。
+      - name: 安装 .NET SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: ${{ env.DOTNET_VERSION }}
+
+      # 缓存 nuget 全局包目录。key 必须包含 Directory.Packages.props，
+      # 因为 src/FluentAvalonia 启用了中央包管理，版本号写在该文件中。
+      - name: 缓存 NuGet 包
+        uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: ${{ runner.os }}-nuget-${{ hashFiles('**/*.csproj', '**/Directory.Packages.props', 'nuget.config') }}
+          restore-keys: |
+            ${{ runner.os }}-nuget-
+
+      - name: 显示 SDK 版本
+        run: dotnet --info
+
+      # 解决方案共 4 个项目：SteamTools.Accelerator、SteamTools.Accelerator.Gui、
+      # Titanium.Web.Proxy、FluentAvalonia（分叉源码，通过 ProjectReference 引入）
+      - name: 还原依赖
+        run: dotnet restore SteamTools.Accelerator.sln
+
+      - name: 编译
+        run: dotnet build SteamTools.Accelerator.sln -c ${{ env.CONFIGURATION }} --no-restore
+
+      # 单文件 + 自包含 + 压缩：与本地已验证的发布参数保持一致。
+      # 配置与规则文件（appsettings.json / rules.json / groups.json / scripts）由 csproj 的
+      # None/CopyToOutputDirectory 复制，不属于单文件包，因此会与 exe 并列存在。
+      - name: 发布控制台版
+        run: >
+          dotnet publish src/SteamTools.Accelerator/SteamTools.Accelerator.csproj
+          -c ${{ env.CONFIGURATION }}
+          -r ${{ env.RID }}
+          --self-contained true
+          -p:PublishSingleFile=true
+          -p:IncludeNativeLibrariesForSelfExtract=true
+          -p:EnableCompressionInSingleFile=true
+          -p:DebugType=None
+          -p:DebugSymbols=false
+          -o publish/win-x64
+
+      - name: 发布图形界面版
+        run: >
+          dotnet publish src/SteamTools.Accelerator.Gui/SteamTools.Accelerator.Gui.csproj
+          -c ${{ env.CONFIGURATION }}
+          -r ${{ env.RID }}
+          --self-contained true
+          -p:PublishSingleFile=true
+          -p:IncludeNativeLibrariesForSelfExtract=true
+          -p:EnableCompressionInSingleFile=true
+          -p:DebugType=None
+          -p:DebugSymbols=false
+          -o publish/win-x64-gui
+
+      # 产物缺失时直接失败，避免把空包传上去。rules.json 是程序运行的必需文件，
+      # 一旦打包遗漏，程序能启动但没有任何加速条目，属于必须在 CI 拦住的问题。
+      - name: 校验产物
+        shell: pwsh
+        run: |
+          $expected = @(
+            'publish/win-x64/SteamTools.Accelerator.exe',
+            'publish/win-x64/rules.json',
+            'publish/win-x64/scripts',
+            'publish/win-x64-gui/SteamTools.Accelerator.Gui.exe',
+            'publish/win-x64-gui/rules.json',
+            'publish/win-x64-gui/scripts'
+          )
+          foreach ($path in $expected) {
+            if (-not (Test-Path $path)) {
+              throw "缺少产物：$path"
+            }
+          }
+          Get-ChildItem publish/win-x64, publish/win-x64-gui -Force |
+            Select-Object FullName, @{ n = 'MB'; e = { [math]::Round($_.Length / 1MB, 2) } } |
+            Format-Table -AutoSize
+
+      - name: 打包 zip
+        shell: pwsh
+        run: |
+          Compress-Archive -Path 'publish/win-x64/*' -DestinationPath 'publish/SteamTools.Accelerator-win-x64.zip' -Force
+          Compress-Archive -Path 'publish/win-x64-gui/*' -DestinationPath 'publish/SteamTools.Accelerator.Gui-win-x64.zip' -Force
+
+      - name: 上传产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: steamtools-accelerator-win-x64
+          path: |
+            publish/SteamTools.Accelerator-win-x64.zip
+            publish/SteamTools.Accelerator.Gui-win-x64.zip
+          if-no-files-found: error
+          retention-days: 30
+
+  release:
+    name: 发布 Release
+    # 仅在推送 v* tag 时执行；分支 push 与 PR 只产出 artifact，不动 Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: 下载构建产物
+        uses: actions/download-artifact@v4
+        with:
+          name: steamtools-accelerator-win-x64
+          path: dist
+
+      - name: 创建 GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*.zip
+          generate_release_notes: true
+          fail_on_unmatched_files: true
