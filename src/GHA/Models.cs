@@ -34,10 +34,21 @@ namespace GHA
 
         public string UpstreamPassword { get; set; } = "";
 
-        /// <summary>自定义 DNS 服务器 IP；为空时使用系统 DNS。</summary>
+        /// <summary>自定义 DNS 服务器 IP；为空时使用公共 DNS（见 <see cref="PreferPublicDns"/>）。</summary>
         public string? DnsServer { get; set; }
 
-        /// <summary>hosts 模式下非 Windows 平台使用阿里 DNS，避免解析回本地形成环路。</summary>
+        /// <summary>
+        /// 是否优先使用公共 DNS（阿里 223.5.5.5 → 腾讯 119.29.29.29），仅在全部失败时回退系统 DNS。
+        /// 默认开启：系统 DNS 在部分网络下会返回"能建立连接但应用层无响应"的地址，
+        /// 直接采用会让加速把浏览器导向不可用 IP，表现为检测正常但页面打不开。
+        /// hosts 模式下无论此值如何都会启用，否则解析会指向本机形成环路。
+        /// </summary>
+        public bool PreferPublicDns { get; set; } = true;
+
+        /// <summary>
+        /// 历史字段：hosts 模式下使用阿里 DNS。已由 <see cref="PreferPublicDns"/> 统一接管
+        /// （hosts 模式强制走公共 DNS），保留以便反序列化旧配置文件时不出错。
+        /// </summary>
         public bool UseAliDnsInHostsMode { get; set; } = true;
 
         public bool Ipv6 { get; set; }

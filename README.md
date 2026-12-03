@@ -54,7 +54,7 @@ GHA/
     │   ├── Views/Windows/CommunityProxyPage/ProxySettingsWindow.axaml(.cs)
     │   ├── ViewModels/Pages/CommunityProxyPageViewModel.cs               # 四个标签的切换与标题区命令
     │   ├── ViewModels/Pages/Accelerate/Accelerate{Service,Log,Traffic,NetworkTest}ViewModel.cs
-    │   ├── Net/ConnectivityProbe.cs          # DNS 解析 + TCP 443 探测（加速服务与网络检测共用）
+    │   ├── Net/ConnectivityProbe.cs          # DNS 多来源候选 + TLS/HTTP 探测（加速服务与网络检测共用）
     │   ├── AcceleratorHost.cs                # 界面 ⇄ 核心桥接（配置、启停、证书、hosts、流量快照）
     │   ├── Compat/                           # 原版同名的文案 / 设置 / ProxyService 兼容层
     │   ├── Models/ProxyGroup.cs              # 分组、规则项、三态全选
@@ -77,10 +77,10 @@ MainWindow ── CommunityProxyPage ─┬─ 加速服务   Accelerate_Service
 
 | 标签 | 内容 |
 | --- | --- |
-| 加速服务 | 未启动：两栏主从视图（左侧 320px 分组列表：三态复选框、品牌色徽标、启用计数；右侧为选中分组的条目：全选、规则名、匹配域名、转发目标），配「全选 / 全不选 / 刷新 / 加速设置」。已启动：整块切换为运行态面板——`已加速 hh:mm:ss` + 当前加速模式 + 已启用项目清单（每项含解析地址与连通性结果，点「开始检测」按规则域名顺序逐个探测，任一可达即算连通）+ 底部「停止加速」。 |
+| 加速服务 | 未启动：两栏主从视图（左侧 320px 分组列表：三态复选框、品牌色徽标、启用计数；右侧为选中分组的条目：全选、规则名、匹配域名、转发目标），配「全选 / 全不选 / 刷新 / 加速设置」。已启动：整块切换为运行态面板——`已加速 hh:mm:ss` + 当前加速模式 + 已启用项目清单（每项含解析地址与检测结果，点「开始检测」后按规则域名顺序逐个探测，任一拿到 HTTP 响应即算可用，多域名时标出是哪一条通过）+ 底部「停止加速」。 |
 | 加速日志 | 读取 `Logger` 的内存环形缓冲（上限 1000 条，界面保留最近 500 条），带时间、级别着色、暂停与清空；新条目经 `Dispatcher.UIThread.Post` 追加并自动滚到底部。 |
 | 流量统计 | 每秒从 `TrafficStatistics` 取快照，展示活动连接、累计连接、隧道连接、请求数、上传、下载 6 张指标卡与「命中域名 Top 10」。上下行字节取自 CONNECT 隧道层的原始收发，免解密模式同样有效；请求数只在明文 HTTP / 已解密会话上可数。 |
-| 网络检测 | 7 个常用目标域名，DNS 解析 + 443 端口 TCP 连接计时（3 秒超时），显示解析地址、耗时与连通状态。 |
+| 网络检测 | 7 个常用目标域名，按与加速一致的解析策略取候选，逐个执行 `TCP 443 → TLS 握手 → HTTP HEAD`，显示解析地址、状态码与耗时（单目标上限 12 s）。**只测端口会产生假阳性**：某些地址端口可连、TLS 也能握手，但应用层不返回任何数据，浏览器打不开而检测通过；因此判据必须走到 HTTP 状态行。 |
 
 四个标签共用同一份 `rules.json` / `groups.json` 与同一个 `ProxyService.Current`；「一键加速」= 勾选全部规则后启动，按钮文字随运行状态在「一键加速 / 停止加速」之间切换。
 
@@ -185,6 +185,24 @@ GUI 自检参数：
 
 **实现方式**：显式代理端点以 `decryptSsl: false` 建立，加速在 `BeforeTunnelConnectRequest`（CONNECT 阶段）完成——按域名命中规则后用自定义 DNS 解析出 IP，替换这条 TCP 连接的上游端点，TLS 握手仍由浏览器与源站端到端完成。端点另挂一张仅存在于内存的自签证书，用于绕开 Titanium 启动时「显式端点必须有证书」的检查。
 
+### 解析与选路（默认开启）
+
+`appsettings.json` 的 `preferPublicDns`（默认 `true`）控制解析策略，来源顺序为：
+显式 `dnsServer` → 阿里 `223.5.5.5` / `223.6.6.6` → 腾讯 `119.29.29.29` / `119.28.28.28` → 系统 DNS。
+
+三个要点：
+
+1. **不做「第一个来源成功即返回」的短路**。不同来源对同一域名会给出不同 A 记录，可用性又随时间变化；
+   实测 `github.com` 会出现「公共 DNS 的地址不通、系统 DNS 的地址可用」的情形。因此把各来源的候选
+   去重合并后再统一选路。
+2. **选路判据是 HTTP 响应，不是 TCP 连通**。本机网络中存在「443 可连、TLS 也能完成握手（约 0.19 s）、
+   但发什么请求都不返回字节」的地址。只测 TCP 会选中这类地址，表现正是浏览器一直转圈、而端口检测
+   显示正常。因此对候选并发发一次 `HEAD /`，取最先返回状态行的那个。
+3. **结果按主机名缓存 5 分钟**，停止加速时清空；候选全部失败时回退第一个候选，不直接放弃加速。
+
+代价：域名首次连接多一次并发探测（上限 3 s），命中缓存后无额外开销。`hosts` 模式下该策略强制启用，
+否则 hosts 已把域名指向本机，继续用系统解析会得到回环地址。
+
 | 能力 | 免证书模式 | 解密模式 |
 | --- | --- | --- |
 | 域名匹配 + 自定义 DNS + 替换上游 IP | ✅ | ✅ |
@@ -226,16 +244,24 @@ gist 需要「拿到真实 IP」（加密 DNS 或固定 IP）。这两条分别�
 ## 九、验证结果
 
 - `dotnet build GHA.sln -c Release`：**0 错误**（警告全部来自 FluentAvalonia / Titanium 源码与 RID 提示）。
-- ClientHello 分片：`Github 网站` 开启分片后仍 `200`（0.92 s），分段不影响正常握手；`Github Raw` / `Gist` 的负结果与判定依据见第八节表格。
 - 发布产物：`GHA.exe` 约 46 MB，与 `appsettings.json`、`groups.json`、`rules.json` 并列，无 `scripts/`。
-- 实机截图（`--tab` + `--autostart` + `--probe`）：
-  - 加速服务（未启动）：`已启用 9 / 15 条，共 7 个分组`，左侧 Origin / Uplay / 公共 CDN / 国外验证平台 / Github / Roblox / Mod.io，右侧随选中分组切换。
-  - 加速日志（运行中）：5 条，含「免证书模式」说明、两条镜像 / 重定向规则跳过告警、系统代理已设置、代理已启动（`规则 15 条，启用 9 条`）。
-  - 流量统计：未启动时 6 张卡全 0 并显示空态；运行后 `累计连接 7 / 隧道连接 5 / 请求数 2 / 上传 4.88 KB / 下载 543.75 KB`，Top 域名列出 `cdn.jsdelivr.net`、`example.com`、`github.com`、`unpkg.com` 等。
-  - 加速服务（运行态）：`已加速 00:00:11`、`当前加速模式：系统代理`、9 个已启用项目；点「开始检测」后 `完成：8 / 9 个项目可连通`，`Github Gist` 为连接超时，`Github Raw` 经规则内备用域名回退后通过。
-  - 网络检测：7 个目标域名均返回解析地址与耗时，不可达项显示「连接超时」。
-- 日志诊断：无正文响应（204 / 304）不再抛 `Response don't have a body.`；代理异常会带出会话域名，15 秒内的重复错误合并计数（实测 6 个并发失败只留 1 条 ERROR + 1 条「另有 5 次重复」）。
-- 测试结束系统代理已还原（`ProxyEnable=0`、`ProxyServer` 为空），无残留进程。
+- **解析与选路修复前后对照**（`curl -x 127.0.0.1:26501`，写文件、30 s 上限，各 6 次）：
+
+  | 目标 | 修复前 | 修复后 |
+  | --- | --- | --- |
+  | `github.com` 经代理 | **0/6**，全部 0 字节、12 s 超时 | **4/6**，完整页面 538 KB / 0.71–1.19 s |
+  | `api.github.com` 经代理 | — | 3/3，2 262 B / 0.5 s |
+  | `www.example.com` 经代理 | 单次 20 s 超时 | 3/3，577 B / 0.71 s |
+  | `speed.cloudflare.com` 1 MB 经代理 | — | 1 000 000 B / 1.87 s |
+  | `github.com` 直连对照 | 81 914 B 后卡死 30 s | 一次 538 072 B / 1.08 s，一次 81 914 B 后卡死 |
+
+- 剩余失败成因：`github.com` 那 2 次失败是线路级 SNI 阻断的间歇发作（`schannel: failed to receive handshake` /
+  `server closed abruptly`），被选中的候选地址本身已验证能返回 HTTP；`raw.githubusercontent.com`、
+  `gist.github.com`、`cdn.jsdelivr.net` 在直连下同样不通（分别为 SNI 阻断、DNS 无解析、IP 阻断），与本次改动无关。
+- 日志诊断：无正文响应（204 / 304）不再抛 `Response don't have a body.`；代理异常会带出会话域名，15 秒内的重复错误合并计数。
+- 系统代理：启动写入 `ProxyEnable=1` / `127.0.0.1:26501`，`ProxyOverride` 已剔除 `*` 并保留用户原有例外项；
+  正常关闭窗口后还原为 `ProxyEnable=0` / `127.0.0.1:26561`，`system-proxy-backup.json` 已删除，无残留进程。
+- ClientHello 分片：`Github 网站` 开启分片后仍 `200`，分段不影响正常握手；负结果与判定依据见第八节表格。
 
 ## 十、已知限制
 

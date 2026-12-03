@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text.Json;
@@ -83,16 +84,11 @@ namespace GHA
                 key.SetValue("ProxyEnable", 1, RegistryValueKind.DWord);
                 key.SetValue("ProxyServer", $"{host}:{port}", RegistryValueKind.String);
 
-                // 只补本地回环例外，保留用户原有的绕过列表（如其他软件写入的例外域名），避免破坏其配置。
-                var bypass = key.GetValue("ProxyOverride") as string;
-                if (string.IsNullOrWhiteSpace(bypass))
-                {
-                    key.SetValue("ProxyOverride", "localhost;127.*;<local>", RegistryValueKind.String);
-                }
-                else if (bypass.IndexOf("localhost", StringComparison.OrdinalIgnoreCase) < 0)
-                {
-                    key.SetValue("ProxyOverride", "localhost;127.*;" + bypass, RegistryValueKind.String);
-                }
+                // 保留用户原有的绕过列表（如其他软件写入的例外域名），只补本地回环；
+                // 同时剔除 "*"——它表示所有主机都绕过代理，会让本次设置静默失效，
+                // 表现为"加速已开启但浏览器仍在直连"。
+                var bypass = NormalizeBypass(key.GetValue("ProxyOverride") as string);
+                key.SetValue("ProxyOverride", bypass, RegistryValueKind.String);
 
                 // PAC 脚本优先级高于手动代理，不清掉会完全覆盖本次设置（原值已备份）。
                 key.DeleteValue("AutoConfigURL", throwOnMissingValue: false);
@@ -191,6 +187,29 @@ namespace GHA
             {
                 return "read-error:" + ex.Message;
             }
+        }
+
+        /// <summary>
+        /// 规范化绕过列表：剔除 "*"（代表全部绕过，会让代理设置静默失效）、去空项、去重，
+        /// 并保证本地回环始终在列表内。
+        /// </summary>
+        private static string NormalizeBypass(string? current)
+        {
+            var items = new List<string> { "localhost", "127.*", "<local>" };
+
+            if (!string.IsNullOrWhiteSpace(current))
+            {
+                foreach (var raw in current.Split(';', StringSplitOptions.RemoveEmptyEntries))
+                {
+                    var item = raw.Trim();
+                    if (item.Length == 0) continue;
+                    if (item == "*") continue;
+                    if (items.Exists(x => string.Equals(x, item, StringComparison.OrdinalIgnoreCase))) continue;
+                    items.Add(item);
+                }
+            }
+
+            return string.Join(";", items);
         }
 
         private void SaveSnapshot(RegistryKey key)

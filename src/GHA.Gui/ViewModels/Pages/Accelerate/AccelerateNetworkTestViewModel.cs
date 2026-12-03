@@ -8,7 +8,7 @@ using GHA.Gui;
 
 namespace GHA.UI.ViewModels
 {
-    /// <summary>网络检测结果条目：单个域名的解析与 TCP 连通性。</summary>
+    /// <summary>网络检测结果条目：单个域名的解析、TLS 握手与 HTTP 响应。</summary>
     public sealed class NetworkTestItem : INotifyPropertyChanged
     {
         private string _status = "待检测";
@@ -61,8 +61,9 @@ namespace GHA.UI.ViewModels
     }
 
     /// <summary>
-    /// 「网络检测」视图模型：对一组常用域名做 DNS 解析 + 443 端口 TCP 连接测试。
-    /// 检测走核心层同一个 DnsResolver，因此结果能反映加速实际使用的解析路径。
+    /// 「网络检测」视图模型：对一组常用域名做 DNS 解析 → TLS 握手 → HTTP HEAD 检测。
+    /// 检测走核心层同一个 DnsResolver 与同一套公共 DNS 顺序，因此结果能反映加速实际使用的解析路径；
+    /// 同时因为走到了应用层，可以识别"端口能连但内容取不到"的地址。
     /// </summary>
     public class AccelerateNetworkTestViewModel : INotifyPropertyChanged
     {
@@ -129,7 +130,7 @@ namespace GHA.UI.ViewModels
                 if (result.Ok) ok++;
             }
 
-            Summary = $"完成：{ok} / {Targets.Count} 个域名可连通";
+            Summary = $"完成：{ok} / {Targets.Count} 个域名可访问";
             IsTesting = false;
         }
 

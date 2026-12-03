@@ -1,13 +1,16 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Net;
+using System.Net.Security;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 using Titanium.Web.Proxy;
 using Titanium.Web.Proxy.EventArguments;
@@ -28,13 +31,19 @@ namespace GHA
     {
         private readonly AcceleratorOptions _options;
         private readonly IReadOnlyCollection<AccelerationRule> _rules;
-        private readonly DnsResolver _dns = new DnsResolver();
         private readonly HostsFileService _hosts;
         private readonly SystemProxyService _systemProxy = new SystemProxyService(AppContext.BaseDirectory);
         private readonly ProxyServer _proxy = new ProxyServer();
         private ExplicitProxyEndPoint? _explicitEndPoint;
         private bool _disposed;
         private bool _stopped;
+
+        // 解析结果缓存：同一域名的候选地址在短时间内复用，避免每次 CONNECT 都重新探测。
+        private readonly ConcurrentDictionary<string, (IPAddress Ip, DateTime ExpireAt)> _addressCache =
+            new ConcurrentDictionary<string, (IPAddress Ip, DateTime ExpireAt)>();
+
+        private const int AddressCacheMinutes = 5;
+        private const int ProbeTimeoutMs = 3000;
 
         // 已提示过分片的规则名：分片是按会话生效的，每条连接都打日志会刷屏，只提示一次。
         private readonly HashSet<string> _fragmentLogged = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -64,6 +73,18 @@ namespace GHA
         {
             try
             {
+                // 上一次若以 hosts 模式异常退出，带标记的条目会残留。此时即使改用 system 模式启动，
+                // 这些条目仍会把域名指向本机未监听的 443，表现为"检测正常但浏览器打不开"；
+                // 而 DNS 查询绕过 hosts，检测端更发现不了。因此无论当前模式，启动前先清理一次。
+                if (_hosts.ContainsManagedBlock())
+                {
+                    if (_hosts.RemoveHostsByTag())
+                        Logger.Info("已清理上次运行遗留的 hosts 条目。");
+                    else
+                        Logger.Warn("检测到遗留的 hosts 条目但清理失败，可能需要管理员权限；" +
+                                    "这会导致对应域名被指向本机，浏览器访问失败。");
+                }
+
                 if (_options.DecryptHttps)
                 {
                     if (!SetupCertificate())
@@ -186,6 +207,10 @@ namespace GHA
                 }
 
                 if (_options.IsHostsMode && _options.ManageHosts) _hosts.RemoveHostsByTag();
+
+                // 换网络后旧解析结果可能已失效，停止时一并清空。
+                _addressCache.Clear();
+
                 FlushMergedErrors();
                 Logger.Info("代理已停止。");
             }
@@ -344,75 +369,72 @@ namespace GHA
 
             Traffic.CountRequest(request.Host);
 
-            var matched = false;
-            foreach (var rule in _rules)
+            // 取最具体的一条规则：主机名完全相等的优先，其次后缀匹配中 pattern 最长者。
+            // 这样 gist.github.com 会命中专用规则，而不是被 github.com 先吃掉。
+            var rule = RuleMatcher.FindBest(_rules.Where(r => r.Enable), request.RequestUri.AbsoluteUri);
+
+            if (rule == null)
             {
-                if (!rule.Enable) continue;
-                foreach (var host in rule.DomainNames)
+                // 未命中任何规则：只处理被 hosts/透明代理导到本机的流量，其余直接放行。
+                if (e.ClientRemoteEndPoint != null && IPAddress.IsLoopback(e.ClientRemoteEndPoint.Address))
                 {
-                    if (!RuleMatcher.MatchesUrl(request.RequestUri.AbsoluteUri, host)) continue;
-                    matched = true;
+                    var ip = await ResolveFirstAsync(request.Host, e.ClientRemoteEndPoint.Port);
+                    if (ip == null) e.TerminateSession();
+                    else e.HttpClient.UpStreamEndPoint = new IPEndPoint(ip, e.ClientRemoteEndPoint.Port);
+                }
+                return;
+            }
 
-                    // 命中规则的 HTTP 请求统一升级到 HTTPS。
-                    // 明文连接无法在会话内升级为 TLS，直接改 RequestUri 会让上游中止会话，
-                    // 因此改为显式 301，由客户端重新发起 TLS 连接后再进入下面的一致性处理。
-                    if (string.Equals(request.RequestUri.Scheme, "http", StringComparison.OrdinalIgnoreCase))
-                    {
-                        var httpsUrl = request.RequestUri.AbsoluteUri.Remove(0, 4).Insert(0, "https");
-                        Logger.Debug($"命中规则 {rule.Name}：HTTP 跳转 HTTPS {httpsUrl}");
-                        e.Redirect(httpsUrl, true);
-                        return;
-                    }
+            // 命中规则的 HTTP 请求统一升级到 HTTPS。
+            // 明文连接无法在会话内升级为 TLS，直接改 RequestUri 会让上游中止会话，
+            // 因此改为显式 301，由客户端重新发起 TLS 连接后再进入下面的一致性处理。
+            if (string.Equals(request.RequestUri.Scheme, "http", StringComparison.OrdinalIgnoreCase))
+            {
+                var httpsUrl = request.RequestUri.AbsoluteUri.Remove(0, 4).Insert(0, "https");
+                Logger.Debug($"命中规则 {rule.Name}：HTTP 跳转 HTTPS {httpsUrl}");
+                e.Redirect(httpsUrl, true);
+                return;
+            }
 
-                    if (rule.Redirect && !string.IsNullOrWhiteSpace(rule.ForwardDomainName))
-                    {
-                        var url = rule.ForwardDomainName
-                            .Replace("{path}", request.RequestUri.AbsolutePath)
-                            .Replace("{args}", request.RequestUri.Query);
-                        request.RequestUri = new Uri(request.RequestUri.AbsoluteUri
-                            .Replace(request.RequestUri.Scheme + "://" + request.RequestUri.Host, url));
-                        return;
-                    }
+            if (rule.Redirect && !string.IsNullOrWhiteSpace(rule.ForwardDomainName))
+            {
+                var url = rule.ForwardDomainName
+                    .Replace("{path}", request.RequestUri.AbsolutePath)
+                    .Replace("{args}", request.RequestUri.Query);
+                request.RequestUri = new Uri(request.RequestUri.AbsoluteUri
+                    .Replace(request.RequestUri.Scheme + "://" + request.RequestUri.Host, url));
+                return;
+            }
 
-                    if (e.HttpClient.UpStreamEndPoint == null)
-                    {
-                        var address = ResolveTargetAddress(rule, request.Host);
-                        var ip = await ResolveFirstAsync(address);
-                        if (ip == null || IPAddress.IsLoopback(ip) || ip.Equals(IPAddress.Any))
-                        {
-                            Logger.Warn($"跳过规则 {rule.Name}：目标 {address} 解析为不可用地址。");
-                            break;
-                        }
-                        e.HttpClient.UpStreamEndPoint = new IPEndPoint(ip, rule.Port);
-                    }
-
-                    var extensions = e.HttpClient.ConnectRequest?.ClientHelloInfo?.Extensions;
-                    if (extensions != null)
-                    {
-                        if (!string.IsNullOrWhiteSpace(rule.ServerName))
-                        {
-                            if (extensions.TryGetValue("server_name", out var sni))
-                            {
-                                extensions["server_name"] = new SslExtension(sni.Value, sni.Name, rule.ServerName, sni.Position);
-                            }
-                        }
-                        else
-                        {
-                            extensions.Remove("server_name");
-                        }
-                    }
-
-                    Logger.Debug($"命中规则 {rule.Name}: {request.RequestUri.AbsoluteUri}");
+            if (e.HttpClient.UpStreamEndPoint == null)
+            {
+                var address = ResolveTargetAddress(rule, request.Host);
+                var ip = await ResolveFirstAsync(address, rule.Port);
+                if (ip == null)
+                {
+                    Logger.Warn($"跳过规则 {rule.Name}：目标 {address} 解析为不可用地址。");
                     return;
+                }
+                e.HttpClient.UpStreamEndPoint = new IPEndPoint(ip, rule.Port);
+            }
+
+            var extensions = e.HttpClient.ConnectRequest?.ClientHelloInfo?.Extensions;
+            if (extensions != null)
+            {
+                if (!string.IsNullOrWhiteSpace(rule.ServerName))
+                {
+                    if (extensions.TryGetValue("server_name", out var sni))
+                    {
+                        extensions["server_name"] = new SslExtension(sni.Value, sni.Name, rule.ServerName, sni.Position);
+                    }
+                }
+                else
+                {
+                    extensions.Remove("server_name");
                 }
             }
 
-            if (!matched && e.ClientRemoteEndPoint != null && IPAddress.IsLoopback(e.ClientRemoteEndPoint.Address))
-            {
-                var ip = await ResolveFirstAsync(request.Host);
-                if (ip == null || IPAddress.IsLoopback(ip)) e.TerminateSession();
-                else e.HttpClient.UpStreamEndPoint = new IPEndPoint(ip, e.ClientRemoteEndPoint.Port);
-            }
+            Logger.Debug($"命中规则 {rule.Name}: {request.RequestUri.AbsoluteUri}");
         }
 
         /// <summary>
@@ -428,9 +450,19 @@ namespace GHA
             return ip;
         }
 
-        private IPAddress[]? AliOrNull()
+        /// <summary>
+        /// 是否优先使用公共 DNS。hosts 模式下必须启用：此时 hosts 已把域名指向本机，
+        /// 继续用系统解析会得到回环地址，形成环路。
+        /// </summary>
+        private bool UsePublicDns => _options.PreferPublicDns || _options.IsHostsMode;
+
+        /// <summary>解析显式配置的 DNS 服务器；未配置或格式非法时返回 null。</summary>
+        private IPAddress[]? ConfiguredDns()
         {
-            return _options.UseAliDnsInHostsMode && _options.IsHostsMode ? DnsResolver.AliDns : null;
+            return !string.IsNullOrWhiteSpace(_options.DnsServer) &&
+                   IPAddress.TryParse(_options.DnsServer.Trim(), out var dns)
+                ? new[] { dns }
+                : null;
         }
 
         /// <summary>
@@ -441,13 +473,6 @@ namespace GHA
         {
             var address = rule.ForwardDomainIsNameOrIP ? rule.ForwardDomainName : rule.ForwardDomainIP;
             return string.IsNullOrWhiteSpace(address) ? requestHost : address;
-        }
-
-        private IPAddress[]? ResolveServerList(string address)
-        {
-            if (!string.IsNullOrWhiteSpace(_options.DnsServer) && IPAddress.TryParse(_options.DnsServer, out var dns))
-                return new[] { dns };
-            return AliOrNull();
         }
 
         private Task OnResponse(object sender, SessionEventArgs e)
@@ -480,41 +505,35 @@ namespace GHA
 
             Traffic.CountTunnel(e.HttpClient.Request.Host);
 
-            foreach (var rule in _rules.Where(r => r.Enable))
+            var rule = RuleMatcher.FindBest(_rules.Where(r => r.Enable), e.HttpClient.Request.Url);
+            if (rule == null) return;
+
+            // 免解密下唯一能对抗「SNI 字符串检测」的手段：只重排 TCP 分段，不动字节。
+            // 解密模式不适用——那时由本地 TLS 栈重新发起握手，分段不会到达 DPI。
+            if (!_options.DecryptHttps && rule.FragmentClientHello && _options.FragmentClientHelloDelayMs > 0)
             {
-                foreach (var host in rule.DomainNames)
-                {
-                    if (!RuleMatcher.MatchesUrl(e.HttpClient.Request.Url, host)) continue;
-
-                    // 免解密下唯一能对抗「SNI 字符串检测」的手段：只重排 TCP 分段，不动字节。
-                    // 解密模式不适用——那时由本地 TLS 栈重新发起握手，分段不会到达 DPI。
-                    if (!_options.DecryptHttps && rule.FragmentClientHello && _options.FragmentClientHelloDelayMs > 0)
-                    {
-                        e.ClientHelloSplitDelayMs = _options.FragmentClientHelloDelayMs;
-                        LogFragmentOnce(rule);
-                    }
-
-                    // 上游端点替换在隧道层即可完成，不需要解密：TCP 连到解析出的 IP/镜像，
-                    // TLS 握手仍由浏览器与对端完成（SNI 保持原域名）。
-                    if (string.Equals(rule.ProxyType, "Local", StringComparison.OrdinalIgnoreCase) ||
-                        string.Equals(rule.ProxyType, "ServerAccelerate", StringComparison.OrdinalIgnoreCase))
-                    {
-                        // 镜像规则依赖把 SNI 改写成镜像域名，而 SNI 在 ClientHello 内、只有解密后才能改。
-                        // 免证书模式下若仍指向镜像 IP，握手会因 SNI 仍是原域名被重置（实测 RST），
-                        // 比直连更差，因此这里直接放行不做改写。
-                        if (!_options.DecryptHttps && UsesMirror(rule)) return;
-
-                        var address = ResolveTargetAddress(rule, e.HttpClient.Request.Host);
-                        var ip = await ResolveFirstAsync(address);
-                        if (ip != null && !IPAddress.IsLoopback(ip) && !ip.Equals(IPAddress.Any))
-                            e.HttpClient.UpStreamEndPoint = new IPEndPoint(ip, rule.Port);
-                    }
-
-                    // 只有显式开启解密时才终止 TLS（路径重定向 / SNI 改写依赖解密）。
-                    e.DecryptSsl = _options.DecryptHttps;
-                    return;
-                }
+                e.ClientHelloSplitDelayMs = _options.FragmentClientHelloDelayMs;
+                LogFragmentOnce(rule);
             }
+
+            // 上游端点替换在隧道层即可完成，不需要解密：TCP 连到解析出的 IP/镜像，
+            // TLS 握手仍由浏览器与对端完成（SNI 保持原域名）。
+            if (string.Equals(rule.ProxyType, "Local", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(rule.ProxyType, "ServerAccelerate", StringComparison.OrdinalIgnoreCase))
+            {
+                // 镜像规则依赖把 SNI 改写成镜像域名，而 SNI 在 ClientHello 内、只有解密后才能改。
+                // 免证书模式下若仍指向镜像 IP，握手会因 SNI 仍是原域名被重置（实测 RST），
+                // 比直连更差，因此这里直接放行不做改写。
+                if (!_options.DecryptHttps && UsesMirror(rule)) return;
+
+                var address = ResolveTargetAddress(rule, e.HttpClient.Request.Host);
+                var ip = await ResolveFirstAsync(address, rule.Port);
+                if (ip != null)
+                    e.HttpClient.UpStreamEndPoint = new IPEndPoint(ip, rule.Port);
+            }
+
+            // 只有显式开启解密时才终止 TLS（路径重定向 / SNI 改写依赖解密）。
+            e.DecryptSsl = _options.DecryptHttps;
         }
 
         /// <summary>每条规则只提示一次分片已生效，避免按连接刷屏。</summary>
@@ -541,17 +560,110 @@ namespace GHA
         }
 
         /// <summary>
-        /// 解析转发目标的第一个地址。首选自定义 DNS / 系统 DNS，返回空（NO_DATA）时回退公共 DNS，
-        /// 避免把「解析结果为空」直接当成「域名不可用」而放弃加速。
+        /// 解析并选出当前可用的目标地址。
+        ///
+        /// 解析会收集多个来源的候选（显式 DNS → 公共 DNS → 系统 DNS）；不同来源对同一域名
+        /// 可能给出不同的 A 记录，且各地址的可用性随时间变化——实测 github.com 会在
+        /// 「公共 DNS 地址不通、系统 DNS 地址可用」之间反复。因此这里并发探活取最先连通的，
+        /// 而不是盲取第一个。结果按主机名缓存，避免每次 CONNECT 都探测。
         /// </summary>
-        private async Task<IPAddress?> ResolveFirstAsync(string address)
+        private async Task<IPAddress?> ResolveFirstAsync(string address, int port = 443)
         {
-            var servers = ResolveServerList(address);
-            var ip = (await _dns.ResolveAsync(address, servers, _options.Ipv6))?.FirstOrDefault();
-            if (ip != null) return ip;
+            var key = (_options.Ipv6 ? "6:" : "4:") + address.ToLowerInvariant();
+            if (_addressCache.TryGetValue(key, out var cached) && cached.ExpireAt > DateTime.UtcNow)
+                return cached.Ip;
 
-            var fallback = servers == null ? DnsResolver.AliDns : null;
-            return (await _dns.ResolveAsync(address, fallback, _options.Ipv6))?.FirstOrDefault();
+            var candidates = await DnsResolver.CollectCandidatesAsync(
+                address, ConfiguredDns(), UsePublicDns, _options.Ipv6);
+
+            var usable = new List<IPAddress>();
+            foreach (var ip in candidates)
+            {
+                if (ip == null) continue;
+                if (IPAddress.IsLoopback(ip)) continue;
+                if (ip.Equals(IPAddress.Any) || ip.Equals(IPAddress.IPv6Any)) continue;
+                usable.Add(ip);
+            }
+
+            if (usable.Count == 0) return null;
+
+            // 单候选无需探测（省一次往返）；多候选并发探活，取最先拿到 HTTP 响应的。
+            var chosen = usable.Count == 1 ? usable[0] : await PickResponsiveAsync(usable, port, address);
+
+            // 全部探活失败时退回第一个候选：保留"可能刚好恢复"的机会，而不是直接放弃加速。
+            if (chosen == null) chosen = usable[0];
+
+            _addressCache[key] = (chosen, DateTime.UtcNow.AddMinutes(AddressCacheMinutes));
+            return chosen;
+        }
+
+        /// <summary>
+        /// 并发探测候选地址，返回最先拿到 HTTP 状态行的那个；全部失败返回 null。
+        ///
+        /// 判据必须走到 HTTP，TCP 和 TLS 都不够：实测解析结果里混有大量"443 可连、TLS 也能
+        /// 完成握手（0.19 s 左右）、但发什么请求都不返回字节"的地址。只测 TCP 或只测 TLS
+        /// 都会把这类地址选中，表现正是浏览器一直转圈、而端口检测显示正常。
+        /// 证书不做校验——这里只判断"这个地址背后是否真的有一个能应答 HTTP 的服务"。
+        /// </summary>
+        private static async Task<IPAddress?> PickResponsiveAsync(
+            IReadOnlyList<IPAddress> candidates, int port, string sniHost)
+        {
+            using var cts = new CancellationTokenSource(ProbeTimeoutMs);
+            var pending = new List<Task<IPAddress?>>(candidates.Count);
+
+            foreach (var ip in candidates)
+            {
+                pending.Add(TryHttpAsync(ip, port, sniHost, cts.Token));
+            }
+
+            while (pending.Count > 0)
+            {
+                var finished = await Task.WhenAny(pending);
+                var result = await finished;
+                pending.Remove(finished);
+
+                if (result == null) continue;
+
+                cts.Cancel();
+                return result;
+            }
+
+            return null;
+        }
+
+        private static async Task<IPAddress?> TryHttpAsync(
+            IPAddress ip, int port, string sniHost, CancellationToken token)
+        {
+            try
+            {
+                using var tcp = new TcpClient(ip.AddressFamily);
+                await tcp.ConnectAsync(ip, port, token);
+
+                using var ssl = new SslStream(tcp.GetStream(), false, (_, __, ___, ____) => true);
+                await ssl.AuthenticateAsClientAsync(
+                    new SslClientAuthenticationOptions { TargetHost = sniHost }, token);
+
+                var request = $"HEAD / HTTP/1.1\r\nHost: {sniHost}\r\n" +
+                              "User-Agent: GHA-Probe/1.0\r\nAccept: */*\r\nConnection: close\r\n\r\n";
+
+                await ssl.WriteAsync(Encoding.ASCII.GetBytes(request), token);
+                await ssl.FlushAsync(token);
+
+                using var reader = new StreamReader(ssl, Encoding.ASCII, false, 1024, leaveOpen: true);
+                var statusLine = await reader.ReadLineAsync().WaitAsync(token);
+
+                if (string.IsNullOrWhiteSpace(statusLine) ||
+                    !statusLine.StartsWith("HTTP/", StringComparison.OrdinalIgnoreCase))
+                {
+                    return null;
+                }
+
+                return ip;
+            }
+            catch
+            {
+                return null;
+            }
         }
 
         /// <summary>

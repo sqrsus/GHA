@@ -224,7 +224,7 @@ namespace GHA.UI.ViewModels
             OnPropertyChanged(nameof(RunningSummary));
         }
 
-        /// <summary>逐项做 DNS 解析 + 443 端口连通性检测，仅由用户手动触发。</summary>
+        /// <summary>逐项做 DNS 解析 + TLS 握手 + HTTP 响应检测，仅由用户手动触发。</summary>
         private async System.Threading.Tasks.Task TestAllAsync()
         {
             if (IsTesting || !IsRunning) return;
@@ -243,22 +243,41 @@ namespace GHA.UI.ViewModels
                 if (result.Ok) ok++;
             }
 
-            TestSummary = $"完成：{ok} / {EnabledItems.Count} 个项目可连通";
+            TestSummary = $"完成：{ok} / {EnabledItems.Count} 个项目可访问";
             IsTesting = false;
         }
 
-        /// <summary>规则内可能有多个域名，逐个探测，任一可连通即视为该项目可用。</summary>
+        /// <summary>
+        /// 规则内可能有多个域名，逐个探测，任一可端到端访问即视为该项目可用。
+        /// 判据已从「TCP 可达」收紧为「TLS 握手 + HTTP 有响应」，因此不会再出现
+        /// "端口能连但页面打不开"却被判为通过的情况。多域名时在文案中标出是哪一条通过，
+        /// 避免主域名失败、备用域名成功时产生误解。
+        /// </summary>
         private static async System.Threading.Tasks.Task<ProbeResult> TestItemAsync(RunningServiceItem item)
         {
-            ProbeResult last = null;
+            ProbeResult firstFailure = null;
 
             foreach (var host in item.Hosts)
             {
-                last = await ConnectivityProbe.RunAsync(host);
-                if (last.Ok) return last;
+                var result = await ConnectivityProbe.RunAsync(host);
+
+                if (result.Ok)
+                {
+                    if (item.Hosts.Count > 1)
+                        result.StatusText = $"{host} · {result.StatusText}";
+                    return result;
+                }
+
+                if (firstFailure == null) firstFailure = result;
             }
 
-            return last ?? new ProbeResult { Ok = false, StatusText = "无可用域名", Color = "#F87171" };
+            if (firstFailure == null)
+                return new ProbeResult { Ok = false, StatusText = "无可用域名", Color = "#F87171" };
+
+            if (item.Hosts.Count > 1 && !string.IsNullOrEmpty(firstFailure.Host))
+                firstFailure.StatusText = $"{firstFailure.Host} · {firstFailure.StatusText}";
+
+            return firstFailure;
         }
 
         private void OnProxyServiceChanged(object sender, PropertyChangedEventArgs e)
