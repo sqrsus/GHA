@@ -1,4 +1,3 @@
-
 use std::sync::atomic::{AtomicU64, Ordering};
 
 pub const CRLF: &[u8] = b"\r\n";
@@ -106,6 +105,17 @@ impl Request {
             .unwrap_or_default()
     }
 
+    /// Collects all values for a given header name (case-insensitive).
+    /// Used to detect duplicate same-name headers that could enable
+    /// request smuggling (e.g. multiple `Transfer-Encoding` headers).
+    fn header_all(&self, name: &str) -> Vec<String> {
+        self.headers
+            .iter()
+            .filter(|(key, _)| key.eq_ignore_ascii_case(name.as_bytes()))
+            .map(|(_, value)| String::from_utf8_lossy(value).into_owned())
+            .collect()
+    }
+
     pub fn keep_alive(&self) -> bool {
         let connection = self.header_text("connection").to_ascii_lowercase();
         if self.version.eq_ignore_ascii_case("HTTP/1.0") {
@@ -114,21 +124,28 @@ impl Request {
         !connection.contains("close")
     }
 
- /// Kept for parity with ; the relay keys off the 101 status
- /// instead, exactly like the version.
+    /// Kept for parity with ; the relay keys off the 101 status
+    /// instead, exactly like the version.
     #[allow(dead_code)]
     pub fn upgrade(&self) -> bool {
         self.header("upgrade")
             .is_some_and(|value| !value.is_empty())
     }
 
- /// `body_framing` : `("chunked"|"length"|"none", size)`.
- /// Rejects the request-smuggling vectors: `Transfer-Encoding` together with
- /// `Content-Length`, a `Transfer-Encoding` this proxy cannot decode, and
- /// duplicate `Content-Length` headers that disagree (a lone duplicate with
- /// one identical value is legal per RFC 7230 §3.3.2 and is forwarded).
+    /// `body_framing` : `("chunked"|"length"|"none", size)`.
+    /// Rejects the request-smuggling vectors: `Transfer-Encoding` together with
+    /// `Content-Length`, a `Transfer-Encoding` this proxy cannot decode, and
+    /// duplicate `Content-Length` headers that disagree (a lone duplicate with
+    /// one identical value is legal per RFC 7230 §3.3.2 and is forwarded).
     pub fn body_framing(&self) -> Result<(&'static str, usize), ProxyError> {
-        let transfer_encoding = self.header_text("transfer-encoding").to_ascii_lowercase();
+        let te_headers = self.header_all("transfer-encoding");
+        if te_headers.len() > 1 {
+            return Err(ProxyError::new(400, "重复的 Transfer-Encoding 头"));
+        }
+        let transfer_encoding = te_headers
+            .first()
+            .map(|v| v.to_ascii_lowercase())
+            .unwrap_or_default();
         if !transfer_encoding.is_empty() {
             // Strict token parsing: split on commas, trim, require "chunked"
             // as an exact token, reject duplicates and unknown encodings.
@@ -186,9 +203,9 @@ impl Request {
     }
 
     pub fn parse(head: &[u8], default_scheme: &str, default_port: u16) -> Result<Self, ProxyError> {
- // #9: parse with httparse instead of a hand-rolled splitter, so header
- // validation (token names, obs-fold rejection, malformed lines) matches
- // what every other HTTP stack does.
+        // #9: parse with httparse instead of a hand-rolled splitter, so header
+        // validation (token names, obs-fold rejection, malformed lines) matches
+        // what every other HTTP stack does.
         let mut slots = [httparse::EMPTY_HEADER; 128];
         let mut request = httparse::Request::new(&mut slots);
         match request.parse(head) {
@@ -249,7 +266,7 @@ impl Request {
         Ok(parsed)
     }
 
- /// `Request.build` .
+    /// `Request.build` .
     pub fn build(&self, keep_alive: bool) -> Vec<u8> {
         let mut out = Vec::with_capacity(256);
         out.extend_from_slice(self.method.as_bytes());
@@ -258,9 +275,9 @@ impl Request {
         out.push(b' ');
         out.extend_from_slice(self.version.as_bytes());
         out.extend_from_slice(b"\r\n");
- // RFC 7230 §6.1: hop-by-hop headers are the fixed list plus whatever
- // this message's own `Connection` header names. Forwarding those would
- // let the client and the upstream disagree about the connection.
+        // RFC 7230 §6.1: hop-by-hop headers are the fixed list plus whatever
+        // this message's own `Connection` header names. Forwarding those would
+        // let the client and the upstream disagree about the connection.
         let dropped = hop_header_names(&self.headers);
         for (name, value) in &self.headers {
             if is_hop_header(name)
@@ -308,11 +325,27 @@ impl Response {
             .unwrap_or_default()
     }
 
- /// Framing of the response body, mirroring `Request::body_framing`. A
- /// conflicting framing from upstream is a protocol violation: the caller
- /// must close both legs instead of guessing a boundary.
+    /// Collects all values for a given header name (case-insensitive).
+    fn header_all(&self, name: &str) -> Vec<String> {
+        self.headers
+            .iter()
+            .filter(|(key, _)| key.eq_ignore_ascii_case(name.as_bytes()))
+            .map(|(_, value)| String::from_utf8_lossy(value).into_owned())
+            .collect()
+    }
+
+    /// Framing of the response body, mirroring `Request::body_framing`. A
+    /// conflicting framing from upstream is a protocol violation: the caller
+    /// must close both legs instead of guessing a boundary.
     pub fn body_framing(&self) -> Result<&'static str, ProxyError> {
-        let transfer_encoding = self.header_text("transfer-encoding").to_ascii_lowercase();
+        let te_headers = self.header_all("transfer-encoding");
+        if te_headers.len() > 1 {
+            return Err(ProxyError::new(502, "上游返回重复的 Transfer-Encoding 头"));
+        }
+        let transfer_encoding = te_headers
+            .first()
+            .map(|v| v.to_ascii_lowercase())
+            .unwrap_or_default();
         if !transfer_encoding.is_empty() {
             let tokens: Vec<&str> = transfer_encoding
                 .split(',')
@@ -324,7 +357,10 @@ impl Response {
                 return Err(ProxyError::new(502, "上游返回了不支持的 Transfer-Encoding"));
             }
             if chunked_count > 1 {
-                return Err(ProxyError::new(502, "上游 Transfer-Encoding 重复出现 chunked"));
+                return Err(ProxyError::new(
+                    502,
+                    "上游 Transfer-Encoding 重复出现 chunked",
+                ));
             }
             for token in &tokens {
                 if *token != "chunked" {
@@ -378,7 +414,7 @@ impl Response {
     }
 
     pub fn parse(head: &[u8]) -> Result<Self, ProxyError> {
- // #9: same httparse basis as `Request::parse`.
+        // #9: same httparse basis as `Request::parse`.
         let mut slots = [httparse::EMPTY_HEADER; 128];
         let mut parsed = httparse::Response::new(&mut slots);
         match parsed.parse(head) {
@@ -411,8 +447,8 @@ impl Response {
         Ok(response)
     }
 
- /// `Response.build` : the reason phrase is kept, and a
- /// missing one must not leave a trailing space.
+    /// `Response.build` : the reason phrase is kept, and a
+    /// missing one must not leave a trailing space.
     pub fn build(&self, keep_alive: bool) -> Vec<u8> {
         let mut out = Vec::with_capacity(256);
         out.extend_from_slice(self.version.as_bytes());

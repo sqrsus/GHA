@@ -1,4 +1,3 @@
-
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
@@ -49,7 +48,7 @@ fn client_config() -> Result<Arc<rustls::ClientConfig>, DnsError> {
     if let Some(config) = CONFIG.get() {
         return Ok(config.clone());
     }
- // `ring` (not `aws-lc-rs`) keeps the Windows cross-build free of cmake/nasm.
+    // `ring` (not `aws-lc-rs`) keeps the Windows cross-build free of cmake/nasm.
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let mut roots = rustls::RootCertStore::empty();
     let native = rustls_native_certs::load_native_certs();
@@ -93,8 +92,8 @@ pub async fn doh_query(
     timeout_secs: f64,
 ) -> Result<(Vec<String>, f64), DnsError> {
     let (host, port, path) = split_https_url(endpoint)?;
- // interpolates the domain verbatim; keep that (no percent-encoding)
- // so the query string matches byte for byte.
+    // interpolates the domain verbatim; keep that (no percent-encoding)
+    // so the query string matches byte for byte.
     let target = format!("{path}?name={domain}&type=A");
     let request = build_get(&host, &target, &format!("gha/{}", config::VERSION));
 
@@ -240,8 +239,8 @@ pub struct DnsClient {
     timeout: f64,
     lookups: Mutex<LookupCache>,
     state: Mutex<HashMap<String, (bool, Instant)>>,
- /// Per-key serialization locks, timestamped so stale entries get pruned
- /// instead of accumulating forever (#4).
+    /// Per-key serialization locks, timestamped so stale entries get pruned
+    /// instead of accumulating forever (#4).
     locks: Mutex<HashMap<LookupKey, LockEntry>>,
 }
 
@@ -283,9 +282,9 @@ impl DnsClient {
         }
     }
 
- /// `_mark` . computes
- /// `ttl = STATE_TTL if not ok else STATE_TTL`, i.e. both branches are the
- /// same; kept as-is so quarantine timing matches.
+    /// `_mark` . computes
+    /// `ttl = STATE_TTL if not ok else STATE_TTL`, i.e. both branches are the
+    /// same; kept as-is so quarantine timing matches.
     async fn mark(&self, server: &str, ok: bool) {
         let expires = Instant::now() + Duration::from_secs_f64(config::STATE_TTL);
         self.state
@@ -303,7 +302,7 @@ impl DnsClient {
         }
         let lock = {
             let mut locks = self.locks.lock().await;
- // Prune stale entries instead of letting the map grow forever (#4).
+            // Prune stale entries instead of letting the map grow forever (#4).
             if locks.len() > 8192 {
                 let now = Instant::now();
                 locks.retain(|_, (_, stamp)| now.duration_since(*stamp) < LOCK_TTL);
@@ -358,8 +357,8 @@ impl DnsClient {
         self.lookups.lock().await.clear();
     }
 
- /// `DnsClient.resolve` : race every healthy source,
- /// take the first batch, then allow a 0.6 s grace window for the rest.
+    /// `DnsClient.resolve` : race every healthy source,
+    /// take the first batch, then allow a 0.6 s grace window for the rest.
     pub async fn resolve(self: &Arc<Self>, domain: &str) -> Vec<String> {
         let mut servers = Vec::new();
         for server in self.servers() {
@@ -407,7 +406,7 @@ impl DnsClient {
                         }
                     }
                 }
- // A failed source is simply skipped; it was already marked dead.
+                // A failed source is simply skipped; it was already marked dead.
                 Ok(Some(Ok((_name, Err(_))))) => {}
                 Ok(Some(Err(_))) => {}
                 Ok(None) => break,
@@ -537,7 +536,7 @@ pub fn decode_chunked(body: &[u8]) -> Result<Vec<u8>, HttpError> {
         .map_err(|_| HttpError::BadChunk("块长度非法"))?;
         pos = line_end + 2;
         if size == 0 {
- // Trailer section: read lines until an empty one.
+            // Trailer section: read lines until an empty one.
             loop {
                 let trailer_end =
                     find_crlf(body, pos).ok_or(HttpError::BadChunk("缺少 trailer"))?;
@@ -555,6 +554,9 @@ pub fn decode_chunked(body: &[u8]) -> Result<Vec<u8>, HttpError> {
         pos += size;
         if pos.checked_add(2).is_none_or(|end| end > body.len()) {
             return Err(HttpError::BadChunk("块结尾缺少 CRLF"));
+        }
+        if &body[pos..pos + 2] != b"\r\n" {
+            return Err(HttpError::BadChunk("块结尾不是 CRLF"));
         }
         pos += 2;
     }
@@ -697,7 +699,7 @@ mod tests {
 
     #[tokio::test]
     async fn system_query_returns_only_public_v4() {
- // `localhost` resolves to 127.0.0.1, which is filtered out.
+        // `localhost` resolves to 127.0.0.1, which is filtered out.
         let (addresses, ttl) = system_query("localhost").await.expect("query");
         assert!(addresses.is_empty());
         assert_eq!(ttl, 60.0);

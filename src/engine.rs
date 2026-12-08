@@ -1,4 +1,3 @@
-
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -21,13 +20,13 @@ const WARM_CONCURRENCY: usize = 6;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RunState {
- /// `("listening", ports, uid)`
+    /// `("listening", ports, uid)`
     Listening,
- /// `("running", ports, uid)`
+    /// `("running", ports, uid)`
     Running,
- /// `("error", message, uid)`
+    /// `("error", message, uid)`
     Error(String),
- /// `("stopped", "", uid)`
+    /// `("stopped", "", uid)`
     Stopped,
 }
 
@@ -59,9 +58,9 @@ pub enum Event {
 }
 
 impl Event {
- /// The run this event belongs to. Consumers drop events whose uid does
- /// not match the engine they currently hold, so a late event from an
- /// already-stopped run can never touch the new one (defect #1).
+    /// The run this event belongs to. Consumers drop events whose uid does
+    /// not match the engine they currently hold, so a late event from an
+    /// already-stopped run can never touch the new one (defect #1).
     pub fn uid(&self) -> u64 {
         match self {
             Event::State { uid, .. }
@@ -94,7 +93,7 @@ impl Mode {
 /// what makes "hosts points at us but the listener died" impossible to reach.
 pub struct Takeover {
     mode: Mode,
- /// The registry value as it was before the takeover (`None` = absent).
+    /// The registry value as it was before the takeover (`None` = absent).
     override_value: Option<String>,
     /// Whether `override_value` was actually written; without this flag `None`
     /// cannot be told apart from "we never touched the key".
@@ -120,14 +119,14 @@ pub struct Takeover {
 }
 
 impl Takeover {
- /// `_take_over` , reordered so `state.json` is durable first.
+    /// `_take_over` , reordered so `state.json` is durable first.
     fn begin(
         ports: &BTreeMap<String, u16>,
         preferred: Mode,
         domain_set: &DomainSet,
         log: LogFn,
     ) -> Self {
- // Phase 1: read everything we might overwrite.
+        // Phase 1: read everything we might overwrite.
         let override_value = syscfg::proxy_override_value();
         let pac = syscfg::proxy_snapshot();
         let git_available = syscfg::git_available();
@@ -144,8 +143,8 @@ impl Takeover {
 
         let mut takeover = Self {
             mode: preferred,
- // Both snapshots go into the state file written in phase 2; only
- // the one matching the mode is actually applied.
+            // Both snapshots go into the state file written in phase 2; only
+            // the one matching the mode is actually applied.
             override_value: override_value.clone(),
             override_applied: false,
             override_written: None,
@@ -163,9 +162,9 @@ impl Takeover {
             log,
         };
 
- // Phase 2: persist the intent before touching anything (fix #2). If the
- // state file cannot be written there is nothing to recover from, so the
- // takeover is aborted and the system is left exactly as it was.
+        // Phase 2: persist the intent before touching anything (fix #2). If the
+        // state file cannot be written there is nothing to recover from, so the
+        // takeover is aborted and the system is left exactly as it was.
         if let Err(error) = takeover.write_state(ports) {
             (takeover.log)(&format!(
                 "状态文件写入失败，放弃接管以保持系统原样：{error}"
@@ -173,35 +172,35 @@ impl Takeover {
             return takeover;
         }
 
- // Phase 3: apply.
+        // Phase 3: apply.
         if preferred == Mode::Hosts {
             takeover.hosts_attempted = true;
             match syscfg::proxy_override_add(&domain_set.patterns()) {
- // Keep the phase-1 snapshot rather than the value echoed back by
- // the write: only the original `Option` (and the exact bytes it
- // held) can restore "absent" as absent.
+                // Keep the phase-1 snapshot rather than the value echoed back by
+                // the write: only the original `Option` (and the exact bytes it
+                // held) can restore "absent" as absent.
                 Ok(()) => {
                     takeover.override_applied = true;
                     takeover.override_written = syscfg::proxy_override_value();
- // Refresh the state file now that the key really was
- // written, so a crash before restore knows whether to put a
- // value back or to delete the key.
+                    // Refresh the state file now that the key really was
+                    // written, so a crash before restore knows whether to put a
+                    // value back or to delete the key.
                     if let Err(error) = takeover.write_state(ports) {
                         (takeover.log)(&format!(
                             "ProxyOverride 已写入，但状态文件更新失败：{error}"
                         ));
                     }
                 }
- // Not fatal: the hosts takeover itself does not depend on it,
- // but the caller needs to know the snapshot is not restorable.
+                // Not fatal: the hosts takeover itself does not depend on it,
+                // but the caller needs to know the snapshot is not restorable.
                 Err(message) => {
                     (takeover.log)(&format!(
                         "ProxyOverride 写入注册表失败（hosts 接管不受影响）：{message}"
                     ));
                 }
             }
- // `apply_hosts` may still fail (hosts file locked by the AV, etc.);
- // the documented fallback is PAC mode.
+            // `apply_hosts` may still fail (hosts file locked by the AV, etc.);
+            // the documented fallback is PAC mode.
             match syscfg::apply_hosts(config::HOSTS_DOMAINS, domain_set) {
                 Ok(true) => {
                     takeover.hosts_applied = true;
@@ -220,7 +219,7 @@ impl Takeover {
             }
         }
 
- // PAC path (either chosen up front or as the fallback above).
+        // PAC path (either chosen up front or as the fallback above).
         takeover.pac = syscfg::proxy_snapshot();
         takeover.git_proxy = if git_available {
             syscfg::git_proxy_snapshot()
@@ -266,6 +265,7 @@ impl Takeover {
             mode: self.mode.as_str().to_string(),
             override_value: self.override_value.clone(),
             override_applied: self.override_applied,
+            override_written: self.override_written.clone(),
             pac: self.pac.clone(),
             pac_apply_result: self.pac_apply_result.clone().unwrap_or_default(),
             pac_url_written: self.pac_url_written.clone(),
@@ -283,8 +283,8 @@ impl Takeover {
             .map_err(|error| format!("状态文件写入失败，进程中断后可能无法自动恢复：{error}"))
     }
 
- /// `_restore` . Idempotent, so `Drop` and the normal path can
- /// both call it.
+    /// `_restore` . Idempotent, so `Drop` and the normal path can
+    /// both call it.
     pub fn restore(&mut self) {
         if self.restored {
             return;
@@ -343,9 +343,9 @@ impl Takeover {
             self.git_proxy_applied = false;
         }
         if self.sslverify_applied {
- // Restore the per-URL snapshot taken at begin (None = the key was
- // unset before us), exactly like the crash-recovery path — clearing
- // unconditionally would delete values the user had set themselves.
+            // Restore the per-URL snapshot taken at begin (None = the key was
+            // unset before us), exactly like the crash-recovery path — clearing
+            // unconditionally would delete values the user had set themselves.
             syscfg::git_set_many(&self.sslverify_urls);
             self.sslverify_applied = false;
         }
@@ -383,10 +383,14 @@ pub fn recover_from_state() -> bool {
     }
     let mut failures: Vec<String> = Vec::new();
     // Transactional restore for ProxyOverride: compare current value
-    // with what we wrote before restoring (#4).
+    // with the exact value we wrote before restoring (#4).
     if state.override_applied {
         let current = syscfg::proxy_override_value();
-        let still_ours = matches!((&state.override_value, &current), (Some(_), Some(_)) | (None, None));
+        let still_ours = match (&state.override_written, &current) {
+            (Some(written), Some(current)) => current == written,
+            (None, None) => true, // we deleted the key, it's still absent
+            _ => false,
+        };
         if still_ours {
             if let Some(previous) = state.override_value.as_deref() {
                 if !syscfg::proxy_override_set(previous) {
@@ -432,7 +436,10 @@ pub fn recover_from_state() -> bool {
         }
     }
     if !failures.is_empty() {
-        eprintln!("gha 系统设置还原部分失败：{}（恢复记录已保留）", failures.join("；"));
+        eprintln!(
+            "gha 系统设置还原部分失败：{}（恢复记录已保留）",
+            failures.join("；")
+        );
     }
     true
 }
@@ -490,13 +497,13 @@ impl Engine {
         });
     }
 
- /// `stop` .
+    /// `stop` .
     pub fn stop(&self) {
         self.stop_requested.store(true, Ordering::SeqCst);
         self.notify.notify_waiters();
     }
 
- /// `_main` .
+    /// `_main` .
     pub async fn run(self: Arc<Self>) {
         let result = self.run_inner().await;
         if let Err(message) = result {
@@ -527,9 +534,9 @@ impl Engine {
         .await
         .map_err(|error| format!("证书准备失败：{error}"))?
         .map_err(|error| error.to_string())?;
- // #8: the trust-install result is not fatal (the proxy still serves),
- // but it must be visible — a silent failure leaves the user debugging
- // TLS errors that have nothing to do with the proxy.
+        // #8: the trust-install result is not fatal (the proxy still serves),
+        // but it must be visible — a silent failure leaves the user debugging
+        // TLS errors that have nothing to do with the proxy.
         if trust {
             (self.log)("CA 证书已安装到系统信任库");
         } else {
@@ -592,8 +599,8 @@ impl Engine {
             return Ok(());
         }
 
- // Takeover runs on a blocking thread: registry and hosts writes are
- // synchronous and can take tens of milliseconds.
+        // Takeover runs on a blocking thread: registry and hosts writes are
+        // synchronous and can take tens of milliseconds.
         let domain_set = Arc::clone(&self.domain_set);
         let log = Arc::clone(&self.log);
         let takeover =
@@ -619,7 +626,7 @@ impl Engine {
             }
         }
 
- // Warm up the eight core domains, but never block start-up on it.
+        // Warm up the eight core domains, but never block start-up on it.
         let warmup_progress: crate::resolver::ProgressFn = {
             let engine = Arc::downgrade(self);
             Arc::new(move |done: usize, total: usize| {
@@ -655,7 +662,7 @@ impl Engine {
 
         if !self.stop_requested.load(Ordering::SeqCst) {
             resolver.start_auto_refresh().await;
- // `_warm_rest`: everything outside the core set, in the background.
+            // `_warm_rest`: everything outside the core set, in the background.
             let rest = Arc::clone(&resolver);
             tokio::spawn(async move {
                 let hosts: Vec<String> = config::HOSTS_DOMAINS
@@ -669,9 +676,9 @@ impl Engine {
             });
         }
 
- // Register the waiter BEFORE checking the flag: `stop` wakes only
- // already-registered waiters, so checking first could miss the wakeup
- // and leave the engine waiting forever.
+        // Register the waiter BEFORE checking the flag: `stop` wakes only
+        // already-registered waiters, so checking first could miss the wakeup
+        // and leave the engine waiting forever.
         let notified = self.notify.notified();
         if !self.stop_requested.load(Ordering::SeqCst) {
             notified.await;
@@ -681,8 +688,8 @@ impl Engine {
         Ok(())
     }
 
- /// `_cleanup` , in the same order: stop refreshing, close the
- /// listeners, restore the system.
+    /// `_cleanup` , in the same order: stop refreshing, close the
+    /// listeners, restore the system.
     async fn cleanup(
         &self,
         server: Option<Arc<GhxServer>>,
@@ -697,8 +704,8 @@ impl Engine {
             server.stop().await;
         }
         if let Some(mut takeover) = takeover {
- // Explicit restore first so a blocking-thread call cannot be
- // skipped by task abortion; Drop is the safety net.
+            // Explicit restore first so a blocking-thread call cannot be
+            // skipped by task abortion; Drop is the safety net.
             let _ = tokio::task::spawn_blocking(move || takeover.restore()).await;
         }
         *self.server.lock().expect("server slot") = None;
@@ -735,17 +742,17 @@ mod tests {
             restored: true,
             log: crate::logging::noop_sink(),
         };
- // Nothing to undo, and a second call must be a no-op rather than a
- // second round of registry writes.
+        // Nothing to undo, and a second call must be a no-op rather than a
+        // second round of registry writes.
         takeover.restore();
         takeover.restore();
     }
 
     #[test]
     fn restore_undoes_a_key_that_did_not_exist_before() {
- // `override_value: None` + `applied` is the "we created the value" case:
- // restore has to run the delete path, not skip it (skipping is what left
- // an empty value behind) and not write an empty string.
+        // `override_value: None` + `applied` is the "we created the value" case:
+        // restore has to run the delete path, not skip it (skipping is what left
+        // an empty value behind) and not write an empty string.
         let mut takeover = Takeover {
             mode: Mode::Hosts,
             override_value: None,
@@ -766,7 +773,7 @@ mod tests {
         };
         takeover.restore();
         assert!(!takeover.override_applied);
- // Idempotent: a second restore must not try to delete anything again.
+        // Idempotent: a second restore must not try to delete anything again.
         takeover.restore();
     }
 

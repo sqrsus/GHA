@@ -1,4 +1,3 @@
-
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
@@ -142,7 +141,10 @@ fn is_conflicting(line: &str, domain_set: &crate::config::DomainSet) -> bool {
         return false;
     }
     let normalized = stripped.replace('\t', " ");
-    let items: Vec<&str> = normalized.split(' ').filter(|item| !item.is_empty()).collect();
+    let items: Vec<&str> = normalized
+        .split(' ')
+        .filter(|item| !item.is_empty())
+        .collect();
     if items.len() < 2 {
         return false;
     }
@@ -158,8 +160,8 @@ pub fn apply_hosts(
         return Ok(false);
     }
     let (text, encoding) = read_hosts()?;
- // `CRLF if CRLF in text or "\r\n" not in text else "\n"` — keep the
- // file's own line ending, and default to CRLF for a single-line file.
+    // `CRLF if CRLF in text or "\r\n" not in text else "\n"` — keep the
+    // file's own line ending, and default to CRLF for a single-line file.
     let newline = if !text.contains('\n') || text.contains(CRLF) {
         CRLF
     } else {
@@ -281,7 +283,7 @@ pub fn notify_change() {
         }
         const SETTINGS_CHANGED: u32 = 39;
         const REFRESH: u32 = 37;
- // SAFETY: these only poke global proxy state.
+        // SAFETY: these only poke global proxy state.
         unsafe {
             let _ = windows::Win32::Networking::WinInet::InternetSetOptionW(
                 None,
@@ -498,9 +500,17 @@ fn reg_read_dword(name: &str) -> Option<u32> {
     let path = wide(REG_PATH);
     let value = wide(name);
     let mut key = Default::default();
- // SAFETY: the handle is closed on both exits; the buffer matches `size`.
+    // SAFETY: the handle is closed on both exits; the buffer matches `size`.
     unsafe {
-        if RegOpenKeyExW(HKEY_CURRENT_USER, PCWSTR(path.as_ptr()), None, KEY_READ, &mut key).is_err() {
+        if RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(path.as_ptr()),
+            None,
+            KEY_READ,
+            &mut key,
+        )
+        .is_err()
+        {
             return None;
         }
         let mut kind = Default::default();
@@ -532,9 +542,17 @@ fn reg_read_string(name: &str) -> Option<String> {
     let path = wide(REG_PATH);
     let value = wide(name);
     let mut key = Default::default();
- // SAFETY: `size` is queried first, the buffer is then allocated to match.
+    // SAFETY: `size` is queried first, the buffer is then allocated to match.
     unsafe {
-        if RegOpenKeyExW(HKEY_CURRENT_USER, PCWSTR(path.as_ptr()), None, KEY_READ, &mut key).is_err() {
+        if RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(path.as_ptr()),
+            None,
+            KEY_READ,
+            &mut key,
+        )
+        .is_err()
+        {
             return None;
         }
         let mut kind = Default::default();
@@ -591,7 +609,7 @@ fn reg_write_string(name: &str, value: &str) -> bool {
         )
     };
     let mut key = Default::default();
- // SAFETY: `data` outlives the call.
+    // SAFETY: `data` outlives the call.
     unsafe {
         if RegOpenKeyExW(
             HKEY_CURRENT_USER,
@@ -620,7 +638,7 @@ fn reg_write_dword(name: &str, value: u32) -> bool {
     let key_name = wide(name);
     let bytes = value.to_le_bytes();
     let mut key = Default::default();
- // SAFETY: `bytes` outlives the call.
+    // SAFETY: `bytes` outlives the call.
     unsafe {
         if RegOpenKeyExW(
             HKEY_CURRENT_USER,
@@ -633,7 +651,14 @@ fn reg_write_dword(name: &str, value: u32) -> bool {
         {
             return false;
         }
-        let ok = RegSetValueExW(key, PCWSTR(key_name.as_ptr()), None, REG_DWORD, Some(&bytes)).is_ok();
+        let ok = RegSetValueExW(
+            key,
+            PCWSTR(key_name.as_ptr()),
+            None,
+            REG_DWORD,
+            Some(&bytes),
+        )
+        .is_ok();
         let _ = RegCloseKey(key);
         ok
     }
@@ -650,7 +675,7 @@ fn reg_delete(name: &str) -> bool {
     let path = wide(REG_PATH);
     let key_name = wide(name);
     let mut key = Default::default();
- // SAFETY: the key handle is closed on both exits.
+    // SAFETY: the key handle is closed on both exits.
     unsafe {
         if RegOpenKeyExW(
             HKEY_CURRENT_USER,
@@ -663,9 +688,9 @@ fn reg_delete(name: &str) -> bool {
         {
             return false;
         }
- // `RegDeleteValueW` reports `WIN32_ERROR` directly (not a `Result`).
+        // `RegDeleteValueW` reports `WIN32_ERROR` directly (not a `Result`).
         let code = RegDeleteValueW(key, PCWSTR(key_name.as_ptr()));
- // Deleting a value that is not there already restored it.
+        // Deleting a value that is not there already restored it.
         let ok = code == ERROR_SUCCESS || code == ERROR_FILE_NOT_FOUND;
         let _ = RegCloseKey(key);
         ok
@@ -745,7 +770,11 @@ pub fn git_get_many(keys: &[&str]) -> BTreeMap<String, Option<String>> {
     keys.iter()
         .map(|key| {
             let (ok, out) = git_run(&["config", "--global", "--get", key]);
-            let value = if ok && !out.is_empty() { Some(out) } else { None };
+            let value = if ok && !out.is_empty() {
+                Some(out)
+            } else {
+                None
+            };
             ((*key).to_string(), value)
         })
         .collect()
@@ -811,6 +840,10 @@ pub struct TakeoverState {
     pub override_value: Option<String>,
     #[serde(default)]
     pub override_applied: bool,
+    /// The exact ProxyOverride value we wrote, for transactional restore:
+    /// recovery only restores when the current value matches this exactly.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub override_written: Option<String>,
     #[serde(default, deserialize_with = "null_as_default")]
     pub pac: ProxySnapshot,
     #[serde(default)]
@@ -862,7 +895,7 @@ pub fn load_state() -> Option<TakeoverState> {
 }
 
 pub fn clear_state() -> std::io::Result<()> {
- // A missing state file means there is nothing to undo, which is success.
+    // A missing state file means there is nothing to undo, which is success.
     match std::fs::remove_file(state_file()) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -892,10 +925,8 @@ pub fn pid_alive(pid: u32) -> bool {
     #[cfg(windows)]
     {
         use windows::Win32::Foundation::CloseHandle;
-        use windows::Win32::System::Threading::{
-            OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
-        };
- // SAFETY: the handle is closed as soon as it is opened.
+        use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+        // SAFETY: the handle is closed as soon as it is opened.
         unsafe {
             match OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
                 Ok(handle) => {
@@ -920,9 +951,9 @@ pub fn pid_alive(pid: u32) -> bool {
 pub fn acquire_instance_lock() -> bool {
     #[cfg(windows)]
     {
-        use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError};
-        use windows::Win32::System::Threading::CreateMutexW;
         use windows::core::PCWSTR;
+        use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
+        use windows::Win32::System::Threading::CreateMutexW;
         // SAFETY: the mutex name is a fixed constant; the handle is
         // leaked via mem::forget so it outlives all other cleanup.
         unsafe {
@@ -1015,15 +1046,16 @@ mod tests {
 
     #[test]
     fn absent_override_survives_the_round_trip_as_absent() {
- // The snapshot must keep "the key did not exist" distinct from "the key
- // held an empty string": recovery deletes in the first case and writes
- // in the second, and writing an empty value leaves a key behind.
+        // The snapshot must keep "the key did not exist" distinct from "the key
+        // held an empty string": recovery deletes in the first case and writes
+        // in the second, and writing an empty value leaves a key behind.
         let state = TakeoverState {
             override_applied: true,
             override_value: None,
             ..Default::default()
         };
-        let back: TakeoverState = serde_json::from_str(&serde_json::to_string(&state).unwrap()).unwrap();
+        let back: TakeoverState =
+            serde_json::from_str(&serde_json::to_string(&state).unwrap()).unwrap();
         assert!(back.override_applied);
         assert!(back.override_value.is_none());
 
@@ -1031,7 +1063,8 @@ mod tests {
             override_value: Some(" localhost; *.local ".to_string()),
             ..Default::default()
         };
-        let back: TakeoverState = serde_json::from_str(&serde_json::to_string(&spaced).unwrap()).unwrap();
+        let back: TakeoverState =
+            serde_json::from_str(&serde_json::to_string(&spaced).unwrap()).unwrap();
         assert_eq!(back.override_value.as_deref(), Some(" localhost; *.local "));
     }
 }
