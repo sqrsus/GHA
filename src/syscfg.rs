@@ -882,19 +882,14 @@ pub fn pid_alive(pid: u32) -> bool {
 pub fn acquire_instance_lock() -> bool {
     #[cfg(windows)]
     {
-        use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, SECURITY_ATTRIBUTES};
+        use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError};
         use windows::Win32::System::Threading::CreateMutexW;
         use windows::core::PCWSTR;
         // SAFETY: the mutex name is a fixed constant; the handle is
         // leaked via mem::forget so it outlives all other cleanup.
         unsafe {
             let name: Vec<u16> = "Global\\gha_single_instance\0".encode_utf16().collect();
-            let attrs = SECURITY_ATTRIBUTES {
-                nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
-                lpSecurityDescriptor: std::ptr::null_mut(),
-                bInheritHandle: false,
-            };
-            let handle = CreateMutexW(Some(&attrs), false, PCWSTR(name.as_ptr()));
+            let handle = CreateMutexW(None, false, PCWSTR(name.as_ptr()));
             match handle {
                 Ok(h) => {
                     std::mem::forget(h);

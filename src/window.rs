@@ -472,8 +472,6 @@ impl BallWindow {
         self.rate.sample(total, now);
     }
 
- /// `_check_stale` : un    }
-
     /// One animation step: ease the speed towards the target, redraw, and keep
  /// the timer alive only while something is actually moving.
     fn step_spin(&mut self, window: HWND) {
