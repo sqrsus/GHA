@@ -386,11 +386,7 @@ pub fn recover_from_state() -> bool {
     // with what we wrote before restoring (#4).
     if state.override_applied {
         let current = syscfg::proxy_override_value();
-        let still_ours = match (&state.override_value, &current) {
-            (Some(_), Some(_)) => true,
-            (None, None) => true,
-            _ => false,
-        };
+        let still_ours = matches!((&state.override_value, &current), (Some(_), Some(_)) | (None, None));
         if still_ours {
             if let Some(previous) = state.override_value.as_deref() {
                 if !syscfg::proxy_override_set(previous) {
