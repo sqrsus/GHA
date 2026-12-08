@@ -807,7 +807,7 @@ mod tests {
     // ------------------------------------------------------------------
 
     use crate::certs::CertService;
-    use crate::store::Endpoints;
+    use crate::config::Endpoints;
     use tokio::io::DuplexStream;
 
     fn server() -> Arc<GhxServer> {

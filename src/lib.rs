@@ -34,7 +34,6 @@ pub mod proxy;
 pub mod resolver;
 /// Front-end state shared by the window and the (platform-free) tests.
 pub mod session;
-pub mod store;
 pub mod syscfg;
 pub mod tls;
 /// The layered Win32 window and its message loop.

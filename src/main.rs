@@ -19,12 +19,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gha::certs::CertService;
-use gha::config::{self, DomainSet};
+use gha::config::{self, DomainSet, Endpoints};
 use gha::dns::DnsClient;
 use gha::engine::{self, Engine, Event};
 use gha::proxy::GhxServer;
 use gha::resolver::DomainResolver;
-use gha::store::Endpoints;
 
 const USAGE: &str = "\
 gha — GitHub 访问加速器（Rust 重写版）

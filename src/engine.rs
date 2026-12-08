@@ -23,11 +23,10 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::{mpsc, Notify};
 
 use crate::certs::CertService;
-use crate::config::{self, DomainSet};
+use crate::config::{self, DomainSet, Endpoints};
 use crate::logging::LogFn;
 use crate::proxy::GhxServer;
 use crate::resolver::DomainResolver;
-use crate::store::Endpoints;
 use crate::syscfg::{self, ProxySnapshot, TakeoverState};
 
 /// `CORE_WARMUP_TIMEOUT`.
@@ -51,11 +50,29 @@ pub enum RunState {
 
 #[derive(Debug, Clone)]
 pub enum Event {
-    State { uid: u64, state: RunState },
-    Warmup { uid: u64, done: usize, total: usize },
-    Takeover { uid: u64, mode: String, count: usize },
-    Log { uid: u64, message: String },
-    Resolved { uid: u64, host: String, count: usize },
+    State {
+        uid: u64,
+        state: RunState,
+    },
+    Warmup {
+        uid: u64,
+        done: usize,
+        total: usize,
+    },
+    Takeover {
+        uid: u64,
+        mode: String,
+        count: usize,
+    },
+    Log {
+        uid: u64,
+        message: String,
+    },
+    Resolved {
+        uid: u64,
+        host: String,
+        count: usize,
+    },
 }
 
 impl Event {
@@ -253,11 +270,8 @@ impl Takeover {
             },
             ..Default::default()
         };
-        syscfg::save_state(&state).map_err(|error| {
-            format!(
-                "状态文件写入失败，进程中断后可能无法自动恢复：{error}"
-            )
-        })
+        syscfg::save_state(&state)
+            .map_err(|error| format!("状态文件写入失败，进程中断后可能无法自动恢复：{error}"))
     }
 
     /// `_restore` (`main.py:174`). Idempotent, so `Drop` and the normal path can
@@ -423,10 +437,16 @@ impl Engine {
         let result = self.run_inner().await;
         if let Err(message) = result {
             if !self.stop_requested.load(Ordering::SeqCst) {
-                self.emit(Event::State { uid: self.uid, state: RunState::Error(message) });
+                self.emit(Event::State {
+                    uid: self.uid,
+                    state: RunState::Error(message),
+                });
             }
         }
-        self.emit(Event::State { uid: self.uid, state: RunState::Stopped });
+        self.emit(Event::State {
+            uid: self.uid,
+            state: RunState::Stopped,
+        });
     }
 
     async fn run_inner(self: &Arc<Self>) -> Result<(), String> {
@@ -498,7 +518,10 @@ impl Engine {
         };
         *self.ports.lock().expect("port slot") = ports.clone();
         *self.server.lock().expect("server slot") = Some(Arc::clone(&server));
-        self.emit(Event::State { uid: self.uid, state: RunState::Listening });
+        self.emit(Event::State {
+            uid: self.uid,
+            state: RunState::Listening,
+        });
 
         if self.stop_requested.load(Ordering::SeqCst) {
             self.cleanup(Some(server), Some(resolver), None).await;
@@ -509,11 +532,10 @@ impl Engine {
         // synchronous and can take tens of milliseconds.
         let domain_set = Arc::clone(&self.domain_set);
         let log = Arc::clone(&self.log);
-        let takeover = tokio::task::spawn_blocking(move || {
-            Takeover::begin(&ports, mode, &domain_set, log)
-        })
-        .await
-        .map_err(|error| format!("接管系统设置失败：{error}"))?;
+        let takeover =
+            tokio::task::spawn_blocking(move || Takeover::begin(&ports, mode, &domain_set, log))
+                .await
+                .map_err(|error| format!("接管系统设置失败：{error}"))?;
 
         self.emit(Event::Takeover {
             uid: self.uid,
@@ -562,7 +584,10 @@ impl Engine {
         )
         .await;
 
-        self.emit(Event::State { uid: self.uid, state: RunState::Running });
+        self.emit(Event::State {
+            uid: self.uid,
+            state: RunState::Running,
+        });
 
         if !self.stop_requested.load(Ordering::SeqCst) {
             resolver.start_auto_refresh().await;
@@ -587,7 +612,8 @@ impl Engine {
         if !self.stop_requested.load(Ordering::SeqCst) {
             notified.await;
         }
-        self.cleanup(Some(server), Some(resolver), Some(takeover)).await;
+        self.cleanup(Some(server), Some(resolver), Some(takeover))
+            .await;
         Ok(())
     }
 

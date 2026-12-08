@@ -16,11 +16,10 @@ use tokio::sync::{Mutex, Semaphore};
 use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::timeout;
 
-use crate::config::{self, DomainSet};
+use crate::config::{self, DomainSet, Endpoints};
 use crate::dns::DnsClient;
 use crate::logging::LogFn;
 use crate::net;
-use crate::store::Endpoints;
 
 pub const COLD_TIMEOUT: f64 = 12.0;
 
