@@ -420,7 +420,7 @@ pub fn enable_pac(pac_url: &str) -> ProxySnapshot {
 /// The write half of `enable_pac`, callable after `state.json` already records
 /// the snapshot. Writes three registry values in order; returns which ones
 /// succeeded so the caller can roll back partial writes (#1).
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct PacApplyResult {
     pub enable_written: bool,
     pub server_deleted: bool,
