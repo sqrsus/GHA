@@ -215,10 +215,11 @@ impl Takeover {
             ));
             return takeover;
         }
-        if !syscfg::apply_pac(&takeover.pac_url(ports)) {
+        if syscfg::apply_pac(&takeover.pac_url(ports)) {
+            takeover.pac_applied = true;
+        } else {
             (takeover.log)("系统代理写入注册表失败，接管可能不完整");
         }
-        takeover.pac_applied = true;
         if git_available {
             syscfg::git_proxy_apply(*ports.get("proxy").unwrap_or(&config::PROXY_PORT_BASE));
             takeover.git_proxy_applied = true;

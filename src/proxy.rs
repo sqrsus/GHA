@@ -78,24 +78,20 @@ impl GhxServer {
             .unwrap_or(0)
     }
 
- /// `start` : pick every port up front, bind all five, and
- /// only then start accepting.
- /// `strict` refuses to fall back to a higher HTTPS port. That is the
- /// hosts-file mode: the hosts entries carry no port, so a browser would
- /// still dial 443 and nothing would answer. In PAC mode the port is
- /// advertised, so falling back is fine.
+    /// `start`: pick every port up front, bind all five, and
+    /// only then start accepting.
+    /// `strict` requires all transparent-takeover ports (HTTPS, HTTP, Git,
+    /// SSH) to bind at their standard numbers. That is the hosts-file
+    /// mode: the hosts entries carry no port, so a browser or git client
+    /// would still dial 443/80/9418/22 and nothing would answer if any of
+    /// those ports drifted. In PAC mode the port is advertised, so
+    /// falling back is fine.
     pub async fn start(self: &Arc<Self>, strict: bool) -> Result<BTreeMap<String, u16>, String> {
- // Bind each port for real as it is chosen (#5): the socket stays owned
- // by the returned listener, so nothing can steal the port between the
- // probe and the bind.
+        // Bind each port for real as it is chosen: the socket stays owned
+        // by the returned listener, so nothing can steal the port between
+        // the probe and the bind.
         let (https_listener, https_port) =
             config::bind_port(config::HTTPS_PORT_BASE, &[], self.host.as_str()).await?;
-        if strict && https_port != config::HTTPS_PORT_BASE {
-            return Err(format!(
-                "端口 {} 已被占用，浏览器只会连到这个端口，请先腾出它再启动",
-                config::HTTPS_PORT_BASE
-            ));
-        }
         let mut used: Vec<u16> = vec![https_port];
         let (http_listener, http_port) =
             config::bind_port(config::HTTP_PORT_BASE, &used, self.host.as_str()).await?;
@@ -108,6 +104,28 @@ impl GhxServer {
         used.push(ssh_port);
         let (proxy_listener, proxy_port) =
             config::bind_port(config::PROXY_PORT_BASE, &used, self.host.as_str()).await?;
+
+        if strict {
+            let mut missing: Vec<u16> = Vec::new();
+            if https_port != config::HTTPS_PORT_BASE {
+                missing.push(config::HTTPS_PORT_BASE);
+            }
+            if http_port != config::HTTP_PORT_BASE {
+                missing.push(config::HTTP_PORT_BASE);
+            }
+            if git_port != config::GIT_PORT_BASE {
+                missing.push(config::GIT_PORT_BASE);
+            }
+            if ssh_port != config::SSH_PORT_BASE {
+                missing.push(config::SSH_PORT_BASE);
+            }
+            if !missing.is_empty() {
+                return Err(format!(
+                    "以下标准端口已被占用，hosts 模式无法透明接管：{:?}，请先腾出它们再启动",
+                    missing
+                ));
+            }
+        }
 
         let mut ports = BTreeMap::new();
         ports.insert("https".to_string(), https_port);

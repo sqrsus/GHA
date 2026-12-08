@@ -8,7 +8,7 @@ use std::time::SystemTime;
 
 use tokio::net::TcpListener;
 
-pub const VERSION: &str = "0.9.8";
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub const SSH_PORT_BASE: u16 = 22;
 pub const GIT_PORT_BASE: u16 = 9418;
