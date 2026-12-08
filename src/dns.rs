@@ -23,8 +23,6 @@ use tokio::time::timeout;
 use tokio_rustls::TlsConnector;
 
 use crate::config;
-use crate::http1::{self, HttpError};
-use crate::net;
 
 /// How long an idle per-key serialization lock stays in the map (#4).
 const LOCK_TTL: Duration = Duration::from_secs(3600);
@@ -110,7 +108,7 @@ pub async fn doh_query(
     // Python interpolates the domain verbatim; keep that (no percent-encoding)
     // so the query string matches byte for byte.
     let target = format!("{path}?name={domain}&type=A");
-    let request = http1::build_get(&host, &target, &format!("gha/{}", config::VERSION));
+    let request = build_get(&host, &target, &format!("gha/{}", config::VERSION));
 
     let fetch = async {
         let mut addresses = tokio::net::lookup_host((host.as_str(), port)).await?;
@@ -128,15 +126,14 @@ pub async fn doh_query(
             .map_err(|error| DnsError::Tls(error.to_string()))?;
         tls.write_all(request.as_bytes()).await?;
         tls.flush().await?;
-        let raw = http1::read_all_capped(&mut tls, MAX_BODY).await?;
-        let (head_bytes, remainder) =
-            http1::split_head(&raw).ok_or(HttpError::IncompleteHead)?;
-        let head = http1::parse_head(head_bytes)?;
+        let raw = read_all_capped(&mut tls, MAX_BODY).await?;
+        let (head_bytes, remainder) = split_head(&raw).ok_or(HttpError::IncompleteHead)?;
+        let head = parse_head(head_bytes)?;
         if head.status != 200 {
             return Err(DnsError::Message(format!("HTTP {}", head.status)));
         }
         let body = if head.is_chunked() {
-            http1::decode_chunked(remainder)?
+            decode_chunked(remainder)?
         } else {
             remainder.to_vec()
         };
@@ -176,7 +173,7 @@ pub fn parse_doh_payload(body: &[u8]) -> Result<(Vec<String>, f64), DnsError> {
             continue;
         };
         let data = data.trim();
-        if !net::is_public_ipv4(data) {
+        if !is_public_ipv4(data) {
             continue;
         }
         addresses.push(data.to_string());
@@ -196,7 +193,7 @@ pub async fn system_query(domain: &str) -> Result<(Vec<String>, f64), DnsError> 
     for info in infos {
         if let std::net::IpAddr::V4(address) = info.ip() {
             let text = address.to_string();
-            if net::is_public_ipv4(&text) {
+            if is_public_ipv4(&text) {
                 addresses.push(text);
             }
         }
@@ -445,6 +442,224 @@ impl Default for DnsClient {
     }
 }
 
+// ---- merged from http1.rs: HTTP/1.1 client helpers (DoH only) ----
+
+// Minimal HTTP/1.1 client helpers.
+//
+// Only used for the DoH lookups today (a GET + a bounded body read). The
+// proxy will grow its own byte-level relay on top of the same header parsing
+// rules, so the header/framing model lives here rather than in `dns`.
+
+use std::io;
+
+use tokio::io::{AsyncRead, AsyncReadExt};
+
+#[derive(Debug, thiserror::Error)]
+pub enum HttpError {
+    #[error("响应头不完整")]
+    IncompleteHead,
+    #[error("响应头格式错误")]
+    MalformedHead,
+    #[error("响应体超过上限")]
+    BodyTooLarge,
+    #[error("分块编码错误：{0}")]
+    BadChunk(&'static str),
+    #[error(transparent)]
+    Io(#[from] io::Error),
+}
+
+/// A parsed response head.
+#[derive(Debug, Clone)]
+pub struct Head {
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+}
+
+impl Head {
+    pub fn header(&self, name: &str) -> &str {
+        self.headers
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str())
+            .unwrap_or("")
+    }
+
+    pub fn is_chunked(&self) -> bool {
+        self.header("transfer-encoding")
+            .to_ascii_lowercase()
+            .contains("chunked")
+    }
+
+    pub fn content_length(&self) -> Option<usize> {
+        self.header("content-length").trim().parse().ok()
+    }
+}
+
+/// `Request.build` for the outbound DoH GET.
+pub fn build_get(host: &str, target: &str, user_agent: &str) -> String {
+    format!(
+        "GET {target} HTTP/1.1\r\nHost: {host}\r\nAccept: application/dns-json\r\nUser-Agent: {user_agent}\r\nConnection: close\r\n\r\n"
+    )
+}
+
+/// Splits a fully buffered response into `(head, remainder)`. The head keeps its
+/// terminating CRLF pair because `httparse` needs it to report `Complete`.
+pub fn split_head(raw: &[u8]) -> Option<(&[u8], &[u8])> {
+    let index = raw.windows(4).position(|window| window == b"\r\n\r\n")?;
+    Some((&raw[..index + 4], &raw[index + 4..]))
+}
+
+pub fn parse_head(head: &[u8]) -> Result<Head, HttpError> {
+    let mut slots = [httparse::EMPTY_HEADER; 64];
+    let mut response = httparse::Response::new(&mut slots);
+    match response.parse(head) {
+        Ok(httparse::Status::Complete(_)) => {}
+        Ok(httparse::Status::Partial) => return Err(HttpError::IncompleteHead),
+        Err(_) => return Err(HttpError::MalformedHead),
+    }
+    let status = response.code.ok_or(HttpError::MalformedHead)?;
+    let headers = response
+        .headers
+        .iter()
+        .filter(|header| !header.name.is_empty())
+        .map(|header| {
+            (
+                header.name.to_string(),
+                String::from_utf8_lossy(header.value).trim().to_string(),
+            )
+        })
+        .collect();
+    Ok(Head { status, headers })
+}
+
+/// Decodes a chunked body. Trailers are consumed and discarded, matching the
+/// proxy's behaviour of forwarding them without interpretation.
+pub fn decode_chunked(body: &[u8]) -> Result<Vec<u8>, HttpError> {
+    let mut out = Vec::with_capacity(body.len());
+    let mut pos = 0usize;
+    loop {
+        let line_end = find_crlf(body, pos).ok_or(HttpError::BadChunk("缺少块长度行"))?;
+        let line = &body[pos..line_end];
+        let size_text = line
+            .split(|byte| *byte == b';')
+            .next()
+            .unwrap_or(line)
+            .trim_ascii();
+        let size = usize::from_str_radix(
+            std::str::from_utf8(size_text).map_err(|_| HttpError::BadChunk("块长度不是 ASCII"))?,
+            16,
+        )
+        .map_err(|_| HttpError::BadChunk("块长度非法"))?;
+        pos = line_end + 2;
+        if size == 0 {
+            // Trailer section: read lines until an empty one.
+            loop {
+                let trailer_end =
+                    find_crlf(body, pos).ok_or(HttpError::BadChunk("缺少 trailer"))?;
+                let empty = trailer_end == pos;
+                pos = trailer_end + 2;
+                if empty {
+                    return Ok(out);
+                }
+            }
+        }
+        if pos + size > body.len() {
+            return Err(HttpError::BadChunk("块数据不完整"));
+        }
+        out.extend_from_slice(&body[pos..pos + size]);
+        pos += size;
+        if body.get(pos..pos + 2) != Some(b"\r\n") {
+            return Err(HttpError::BadChunk("块结尾缺少 CRLF"));
+        }
+        pos += 2;
+    }
+}
+
+fn find_crlf(body: &[u8], from: usize) -> Option<usize> {
+    body.get(from..)?
+        .windows(2)
+        .position(|window| window == b"\r\n")
+        .map(|offset| from + offset)
+}
+
+/// Reads until EOF or `cap` bytes. A TLS `close_notify` race shows up as
+/// `UnexpectedEof`; that is treated as a clean end when data was already read.
+pub async fn read_all_capped<R>(reader: &mut R, cap: usize) -> Result<Vec<u8>, HttpError>
+where
+    R: AsyncRead + Unpin,
+{
+    let mut out = Vec::with_capacity(4096);
+    let mut buf = [0u8; 8192];
+    loop {
+        match reader.read(&mut buf).await {
+            Ok(0) => return Ok(out),
+            Ok(read) => {
+                if out.len() + read > cap {
+                    return Err(HttpError::BodyTooLarge);
+                }
+                out.extend_from_slice(&buf[..read]);
+            }
+            Err(error) if error.kind() == io::ErrorKind::UnexpectedEof && !out.is_empty() => {
+                return Ok(out);
+            }
+            Err(error) => return Err(HttpError::Io(error)),
+        }
+    }
+}
+
+// ---- merged from net.rs: network helpers ----
+
+// Small network helpers shared by the resolver and the proxy.
+
+use std::net::{IpAddr, Ipv4Addr};
+use std::str::FromStr;
+
+/// Approximates CPython's `IPv4Address.is_global` plus the extra
+/// `is_multicast` / `is_link_local` guards used by `dnsclient.is_public_ipv4`.
+///
+/// CPython keys off a private-network table; the table below is the practical
+/// equivalent for the addresses a public DoH answer can contain. Anything that
+/// is not a globally routable unicast IPv4 is rejected.
+pub fn is_public_ipv4(text: &str) -> bool {
+    let Ok(address) = Ipv4Addr::from_str(text) else {
+        return false;
+    };
+    if address.is_loopback() || address.is_link_local() || address.is_multicast() {
+        return false;
+    }
+    !is_non_global(address)
+}
+
+fn is_non_global(address: Ipv4Addr) -> bool {
+    let octets = address.octets();
+    let [a, b, c, _d] = octets;
+    match a {
+        0 => true,                                    // 0.0.0.0/8
+        10 => true,                                   // 10.0.0.0/8
+        100 if (64..=127).contains(&b) => true,       // 100.64.0.0/10
+        127 => true,                                  // loopback
+        169 if b == 254 => true,                      // link-local
+        172 if (16..=31).contains(&b) => true,        // 172.16.0.0/12
+        192 if b == 0 && (c <= 2 || c == 88) => true, // 192.0.0/24, 192.0.2/24, 192.88.99/24
+        192 if b == 168 => true,                      // 192.168.0.0/16
+        198 if b == 18 || b == 19 => true,            // 198.18.0.0/15
+        198 if b == 51 && c == 100 => true,           // 198.51.100.0/24
+        203 if b == 0 && c == 113 => true,            // 203.0.113.0/24
+        224..=239 => true,                            // multicast
+        240..=255 => true,                            // reserved + broadcast
+        _ => false,
+    }
+}
+
+/// True when the text parses as a literal IPv4/IPv6 address.
+pub fn is_ip_literal(text: &str) -> bool {
+    IpAddr::from_str(text).is_ok()
+}
+
+pub fn parse_ip(text: &str) -> Option<IpAddr> {
+    IpAddr::from_str(text).ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -526,5 +741,83 @@ mod tests {
         );
         let addresses = client.lookup("google", "github.com").await.expect("hit");
         assert_eq!(addresses, vec!["140.82.112.3"]);
+    }
+
+    #[test]
+    fn decodes_chunked_body_with_trailer() {
+        let body = b"5\r\nhello\r\n6\r\n world\r\n0\r\nx-trailer: 1\r\n\r\n";
+        assert_eq!(decode_chunked(body).unwrap(), b"hello world");
+    }
+
+    #[test]
+    fn decodes_chunk_with_extension() {
+        let body = b"4;foo=bar\r\nwiki\r\n0\r\n\r\n";
+        assert_eq!(decode_chunked(body).unwrap(), b"wiki");
+    }
+
+    #[test]
+    fn rejects_truncated_chunk() {
+        assert!(decode_chunked(b"5\r\nhel").is_err());
+        assert!(decode_chunked(b"zz\r\n").is_err());
+    }
+
+    #[test]
+    fn parses_head_and_framing() {
+        let raw = b"HTTP/1.1 200 OK\r\nContent-Type: application/dns-json\r\nTransfer-Encoding: chunked\r\n\r\n";
+        let (head, rest) = split_head(raw).expect("head");
+        assert!(rest.is_empty());
+        let head = parse_head(head).expect("parse");
+        assert_eq!(head.status, 200);
+        assert!(head.is_chunked());
+        assert_eq!(head.header("content-type"), "application/dns-json");
+        assert_eq!(head.content_length(), None);
+    }
+
+    #[test]
+    fn builds_get_with_close() {
+        let request = build_get("doh.pub", "/dns-query?name=github.com&type=A", "gha/2.0.0");
+        assert!(request.starts_with("GET /dns-query?name=github.com&type=A HTTP/1.1\r\n"));
+        assert!(request.contains("Host: doh.pub\r\n"));
+        assert!(request.ends_with("Connection: close\r\n\r\n"));
+    }
+
+    #[test]
+    fn accepts_github_edge_addresses() {
+        for ip in ["185.199.108.133", "140.82.112.3", "20.205.243.166"] {
+            assert!(is_public_ipv4(ip), "{ip} should be public");
+        }
+    }
+
+    #[test]
+    fn rejects_private_and_special_ranges() {
+        for ip in [
+            "127.0.0.1",
+            "10.1.2.3",
+            "192.168.1.1",
+            "172.20.0.1",
+            "169.254.1.1",
+            "100.64.0.1",
+            "224.0.0.1",
+            "255.255.255.255",
+            "198.51.100.7",
+            "203.0.113.9",
+            "0.0.0.0",
+        ] {
+            assert!(!is_public_ipv4(ip), "{ip} should be rejected");
+        }
+    }
+
+    #[test]
+    fn rejects_non_ipv4_text() {
+        assert!(!is_public_ipv4("2001:4860:4860::8888"));
+        assert!(!is_public_ipv4("github.com"));
+        assert!(!is_public_ipv4(""));
+    }
+
+    #[test]
+    fn ip_literal_detection_covers_v6() {
+        assert!(is_ip_literal("127.0.0.1"));
+        assert!(is_ip_literal("::1"));
+        assert!(!is_ip_literal("localhost"));
     }
 }

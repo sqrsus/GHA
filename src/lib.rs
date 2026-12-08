@@ -28,8 +28,6 @@ pub mod certs;
 pub mod config;
 pub mod dns;
 pub mod engine;
-pub mod http1;
-pub mod net;
 pub mod proxy;
 pub mod resolver;
 /// Front-end state shared by the window and the (platform-free) tests.

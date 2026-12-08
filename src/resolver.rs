@@ -17,9 +17,8 @@ use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::timeout;
 
 use crate::config::{self, DomainSet, Endpoints};
-use crate::dns::DnsClient;
+use crate::dns::{is_ip_literal, DnsClient};
 use crate::logging::LogFn;
-use crate::net;
 
 pub const COLD_TIMEOUT: f64 = 12.0;
 
@@ -106,7 +105,7 @@ impl DomainResolver {
         if host.is_empty() {
             return Vec::new();
         }
-        if net::is_ip_literal(&host) {
+        if is_ip_literal(&host) {
             return vec![host];
         }
         if !self.domain_set.matches(&host) {
