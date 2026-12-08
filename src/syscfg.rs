@@ -882,8 +882,9 @@ pub fn pid_alive(pid: u32) -> bool {
 pub fn acquire_instance_lock() -> bool {
     #[cfg(windows)]
     {
-        use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError};
-        use windows::Win32::System::Threading::{CreateMutexW, SECURITY_ATTRIBUTES};
+        use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, SECURITY_ATTRIBUTES};
+        use windows::Win32::System::Threading::CreateMutexW;
+        use windows::core::PCWSTR;
         // SAFETY: the mutex name is a fixed constant; the handle is
         // leaked via mem::forget so it outlives all other cleanup.
         unsafe {
@@ -893,7 +894,7 @@ pub fn acquire_instance_lock() -> bool {
                 lpSecurityDescriptor: std::ptr::null_mut(),
                 bInheritHandle: false,
             };
-            let handle = CreateMutexW(Some(&attrs), false, windows::PCWSTR(name.as_ptr()));
+            let handle = CreateMutexW(Some(&attrs), false, PCWSTR(name.as_ptr()));
             match handle {
                 Ok(h) => {
                     std::mem::forget(h);

@@ -300,12 +300,13 @@ fn run_gui(options: GuiOptions) -> std::process::ExitCode {
         use windows::Win32::UI::WindowsAndMessaging::{
             MessageBoxW, MB_ICONINFORMATION, MB_OK, MB_SYSTEMMODAL,
         };
+        use windows::core::w;
         // SAFETY: the strings are static; the call is fire-and-forget.
         unsafe {
             let _ = MessageBoxW(
                 None,
-                windows::w!("gha 已在运行中，请勿重复启动。"),
-                windows::w!("gha"),
+                w!("gha 已在运行中，请勿重复启动。"),
+                w!("gha"),
                 MB_OK | MB_ICONINFORMATION | MB_SYSTEMMODAL,
             );
         }
