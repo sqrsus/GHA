@@ -288,8 +288,6 @@ impl GhxServer {
     }
 }
 
-// ---- merged from relay.rs: reverse proxy, body relay, CONNECT tunnel ----
-
 use std::net::IpAddr;
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};

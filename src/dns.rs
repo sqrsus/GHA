@@ -430,8 +430,6 @@ impl Default for DnsClient {
     }
 }
 
-// ---- merged from http1.rs: HTTP/1.1 client helpers (DoH only) ----
-
 // Minimal HTTP/1.1 client helpers.
 // Only used for the DoH lookups today (a GET + a bounded body read). The
 // proxy will grow its own byte-level relay on top of the same header parsing
@@ -593,8 +591,6 @@ where
         }
     }
 }
-
-// ---- merged from net.rs: network helpers ----
 
 // Small network helpers shared by the resolver and the proxy.
 

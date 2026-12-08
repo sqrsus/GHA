@@ -5,7 +5,6 @@
 //! (registry-only takeover) works without any UAC prompt. Hosts mode needs an
 //! elevated token; the GUI relaunches itself with the "runas" verb when the
 //! user asks for it, which prompts for elevation exactly once, on demand.
-//! (The Python build asked PyInstaller for `uac_admin=True`, i.e. it prompted
 //! at every start and was effectively Hosts-only.)
 //!
 //! Only the release profile gets the resources. A debug binary stays runnable

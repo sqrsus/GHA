@@ -3,7 +3,7 @@ name = "gha"
 version = "0.9.6"
 edition = "2021"
 rust-version = "1.85"
-description = "GitHub access accelerator for Windows (Rust rewrite of the Python ghx)"
+description = "GitHub access accelerator for Windows"
 publish = false
 
 [lib]
@@ -55,8 +55,7 @@ thiserror = "2"
 
 # Windows-only: the `windows` crate does not compile for non-Windows targets,
 # and keeping it behind a target gate lets the whole core be unit-tested on the
-# Linux host inside WSL (the same trick the Python version uses via
-# `sys.platform` gating).
+# Linux host inside WSL.
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = [
     "Win32_Foundation",

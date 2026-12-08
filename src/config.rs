@@ -844,7 +844,7 @@ mod tests {
         assert!(hint_ips("github.com").is_empty());
     }
     #[test]
-    fn a_fresh_store_starts_with_the_builtin_list() {
+    fn a_fresh_endpoints_starts_with_the_builtin_list() {
         let endpoints = Endpoints::new();
         let expected: Vec<String> = DEFAULT_ENDPOINTS
             .iter()
