@@ -1,0 +1,5 @@
+# Build output
+/target
+
+# Pre-built binaries and local certificate store (generated at runtime)
+/dist

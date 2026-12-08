@@ -1,0 +1,52 @@
+// Resource script: manifest, icon and version info.
+//
+// This file is UTF-8. The `code_page` pragma below is what makes that readable
+// to the resource compilers: `rc.exe` (MSVC) and `windres` (GNU) both decode a
+// script without it using the machine's ANSI code page, which turns
+// "GitHub一键加速" into "GitHub涓€閿姞閫?" -- visible in Task Manager's process
+// list and in the file's Properties > Details dialog, both of which read
+// FileDescription from this block. Keep the pragma above every string.
+//
+// `build.rs` compiles a copy of this file with the same pragma first and the
+// GHA_VERSION_* macros pre-defined (from Cargo.toml), so the version numbers
+// below are defaults for standalone compilation only -- never hard-code a
+// release version here.
+#pragma code_page(65001)
+
+#ifndef GHA_VERSION_STR
+#define GHA_VERSION_MAJOR 0
+#define GHA_VERSION_MINOR 0
+#define GHA_VERSION_PATCH 0
+#define GHA_VERSION_STR "0.0.0"
+#endif
+
+// `24` is RT_MANIFEST and `1` is CREATEPROCESS_MANIFEST_RESOURCE_ID.
+1 24 "gha.manifest"
+
+// Multi-size application icon (16..256 px), used by Explorer, taskbar and Alt-Tab.
+1 ICON "gha.ico"
+
+1 VERSIONINFO
+FILEVERSION GHA_VERSION_MAJOR,GHA_VERSION_MINOR,GHA_VERSION_PATCH,0
+PRODUCTVERSION GHA_VERSION_MAJOR,GHA_VERSION_MINOR,GHA_VERSION_PATCH,0
+FILEOS 0x40004L
+FILETYPE 0x1L
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    // 0804 = zh-CN, 04b0 = 1200 (UTF-16), matching the VARFILEINFO block below.
+    BLOCK "080404b0"
+    BEGIN
+      VALUE "FileDescription", "GitHub一键加速"
+      VALUE "FileVersion", GHA_VERSION_STR
+      VALUE "InternalName", "gha"
+      VALUE "OriginalFilename", "gha.exe"
+      VALUE "ProductName", "GitHub一键加速"
+      VALUE "ProductVersion", GHA_VERSION_STR
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x804, 1200
+  END
+END

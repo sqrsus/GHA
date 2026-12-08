@@ -1,0 +1,93 @@
+[package]
+name = "gha"
+version = "0.9.6"
+edition = "2021"
+rust-version = "1.85"
+description = "GitHub access accelerator for Windows (Rust rewrite of the Python ghx)"
+publish = false
+
+[lib]
+name = "gha"
+path = "src/lib.rs"
+
+[[bin]]
+name = "gha"
+path = "src/main.rs"
+
+[dependencies]
+tokio = { version = "1", features = [
+    "rt-multi-thread",
+    "net",
+    "io-util",
+    "time",
+    "sync",
+    "macros",
+    "process",
+    "signal",
+] }
+rustls = { version = "0.23", default-features = false, features = [
+    "ring",
+    "std",
+    "tls12",
+    "logging",
+] }
+tokio-rustls = { version = "0.26", default-features = false, features = [
+    "ring",
+    "tls12",
+    "logging",
+] }
+rustls-native-certs = "0.8"
+ring = "0.17"
+rcgen = { version = "0.14", default-features = false, features = [
+    "crypto",
+    "pem",
+    "ring",
+    "x509-parser",
+] }
+rustls-pemfile = "2"
+x509-parser = "0.18"
+time = { version = "0.3", default-features = false, features = ["std"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+httparse = "1"
+encoding_rs = "0.8"
+thiserror = "2"
+
+# Windows-only: the `windows` crate does not compile for non-Windows targets,
+# and keeping it behind a target gate lets the whole core be unit-tested on the
+# Linux host inside WSL (the same trick the Python version uses via
+# `sys.platform` gating).
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_NetworkManagement_Dns",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_Networking_WinInet",
+    "Win32_Security",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_System_Console",
+    "Win32_System_LibraryLoader",
+    "Win32_Graphics_Gdi",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+# The interface is a layered Win32 window painted by `src/ball.rs`, so no GUI
+# framework is linked at all: `eframe`/`egui`/`winit`/`glutin`/`glow` used to
+# account for roughly 4 MB of the binary and are gone.
+#
+# `build.rs` calls `x86_64-w64-mingw32-windres` directly, so no build-dependency
+# helper crate is needed here.
+
+[profile.release]
+# Size-first release: -z optimisation, fat LTO, single codegen unit and
+# panic=abort (no unwinding tables) keep the Windows binary small while
+# staying fast enough for a proxy that just shuttles bytes.
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true

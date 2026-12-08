@@ -1,0 +1,103 @@
+name: build-release
+
+# Publishing is driven by the version in Cargo.toml: a push whose version
+# already has a `gha-v*` tag only re-verifies and rebuilds, while a version bump
+# publishes exactly once. Ordinary commits therefore can no longer delete and
+# recreate an existing release.
+on:
+  push:
+    branches: [main]
+
+concurrency:
+  group: build-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          components: clippy
+          targets: x86_64-pc-windows-gnu
+      # The core is platform-free, so the whole suite runs on the Linux host;
+      # `window.rs` is the only `#[cfg(windows)]` module.
+      - name: Test
+        run: cargo test --all-targets
+      - name: Clippy (host)
+        run: cargo clippy --all-targets -- -D warnings
+      # The windows-gnu target needs a mingw toolchain even to `check`: build
+      # scripts of the C dependencies (ring) compile their sources with
+      # `x86_64-w64-mingw32-gcc`, which a plain ubuntu runner does not ship.
+      - name: Install mingw for the windows-gnu target
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64 binutils-mingw-w64-x86-64
+      # Lints `src/window.rs` and the Windows-only branches, which a host-only
+      # clippy never compiles.
+      - name: Clippy (windows target)
+        run: cargo clippy --all-targets --target x86_64-pc-windows-gnu -- -D warnings
+
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - name: Build release (Windows x64)
+        run: cargo build --release
+      - name: Upload gha.exe
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: gha-windows-x64
+          path: target/release/gha.exe
+          if-no-files-found: error
+          retention-days: 30
+
+  release:
+    runs-on: ubuntu-latest
+    needs: [test, build]
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: Download build artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: gha-windows-x64
+          path: release
+      - name: Zip the build
+        run: zip -j gha-windows-x64.zip release/gha.exe
+      - name: Read the version
+        id: version
+        shell: bash
+        run: |
+          # The tag follows Cargo.toml, so bumping the version is the release.
+          version=$(sed -n 's/^version = "\(.*\)".*/\1/p' Cargo.toml | head -n 1)
+          if [ -z "$version" ]; then
+            echo "Cargo.toml has no version line" >&2
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=gha-v$version" >> "$GITHUB_OUTPUT"
+          echo "releasing gha v$version"
+      - name: Publish the release if this version is new
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="${{ steps.version.outputs.tag }}"
+          version="${{ steps.version.outputs.version }}"
+          # An existing tag means this version already shipped: leave that
+          # release alone instead of deleting and recreating it.
+          if git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null 2>&1; then
+            echo "::notice title=$tag::$tag already published; skipping the release"
+            echo "### $tag already published — skipped" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          gh release create "$tag" \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "gha v$version (Windows x64)" \
+            --notes "自动构建产物：Windows x64（gha-windows-x64.zip）。版本取自 Cargo.toml，构建于 $(echo "$GITHUB_SHA" | cut -c1-7)。" \
+            gha-windows-x64.zip
+          echo "### Published $tag" >> "$GITHUB_STEP_SUMMARY"
