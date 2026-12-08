@@ -96,11 +96,15 @@ pub struct Takeover {
     mode: Mode,
  /// The registry value as it was before the takeover (`None` = absent).
     override_value: Option<String>,
- /// Whether `override_value` was actually written; without this flag `None`
- /// cannot be told apart from "we never touched the key".
+    /// Whether `override_value` was actually written; without this flag `None`
+    /// cannot be told apart from "we never touched the key".
     override_applied: bool,
+    /// The value we wrote to ProxyOverride, for transactional restore.
+    override_written: Option<String>,
     pac: ProxySnapshot,
     pac_applied: bool,
+    /// The PAC URL we wrote to the registry, for transactional restore.
+    pac_url_written: Option<String>,
     git_proxy: BTreeMap<String, Option<String>>,
     git_proxy_applied: bool,
     sslverify_urls: BTreeMap<String, Option<String>>,
@@ -138,8 +142,10 @@ impl Takeover {
  // the one matching the mode is actually applied.
             override_value: override_value.clone(),
             override_applied: false,
+            override_written: None,
             pac: pac.clone(),
             pac_applied: false,
+            pac_url_written: None,
             git_proxy,
             git_proxy_applied: false,
             sslverify_urls,
@@ -166,6 +172,7 @@ impl Takeover {
  // held) can restore "absent" as absent.
                 Ok(()) => {
                     takeover.override_applied = true;
+                    takeover.override_written = syscfg::proxy_override_value();
  // Refresh the state file now that the key really was
  // written, so a crash before restore knows whether to put a
  // value back or to delete the key.
@@ -217,6 +224,7 @@ impl Takeover {
         }
         if syscfg::apply_pac(&takeover.pac_url(ports)) {
             takeover.pac_applied = true;
+            takeover.pac_url_written = Some(takeover.pac_url(ports));
         } else {
             (takeover.log)("系统代理写入注册表失败，接管可能不完整");
         }
@@ -264,27 +272,51 @@ impl Takeover {
             return;
         }
         self.restored = true;
- // No catch_unwind here: the release profile uses panic=abort, and the
- // body only calls Windows FFI that reports failures as bools.
+        // No catch_unwind here: the release profile uses panic=abort, and the
+        // body only calls Windows FFI that reports failures as bools.
         let mut failures: Vec<String> = Vec::new();
         if self.mode == Mode::Hosts && !syscfg::restore_hosts() {
             failures.push("hosts 文件还原失败".to_string());
         }
+        // Transactional restore for ProxyOverride: only restore when the
+        // current value still equals what we wrote. If the user changed it
+        // externally, preserve their value and log a conflict.
         if self.override_applied {
-            let restored = match self.override_value.as_deref() {
-                Some(previous) => syscfg::proxy_override_set(previous),
- // No value existed before us, so the faithful undo is to remove
- // the key again — an empty string would be a value we invented.
-                None => syscfg::proxy_override_delete(),
+            let current = syscfg::proxy_override_value();
+            let still_ours = match (&self.override_written, &current) {
+                (Some(written), Some(current)) => current == written,
+                (None, None) => true, // we deleted the key, it's still absent
+                _ => false,
             };
-            if !restored {
-                failures.push("ProxyOverride 还原失败".to_string());
+            if still_ours {
+                let restored = match self.override_value.as_deref() {
+                    Some(previous) => syscfg::proxy_override_set(previous),
+                    None => syscfg::proxy_override_delete(),
+                };
+                if !restored {
+                    failures.push("ProxyOverride 还原失败".to_string());
+                }
+            } else {
+                (self.log)("ProxyOverride 已被外部修改，跳过还原以保留用户更改");
             }
             self.override_applied = false;
         }
+        // Transactional restore for AutoConfig: only restore when the
+        // current AutoConfigURL still points at our PAC URL.
         if self.pac_applied {
-            if !syscfg::restore_auto_config(&self.pac) {
-                failures.push("系统代理还原失败".to_string());
+            if let Some(ref pac_url) = self.pac_url_written {
+                let current_url = syscfg::auto_config_url();
+                if current_url.as_deref() == Some(pac_url.as_str()) {
+                    if !syscfg::restore_auto_config(&self.pac) {
+                        failures.push("系统代理还原失败".to_string());
+                    }
+                } else {
+                    (self.log)("系统代理已被外部修改，跳过还原以保留用户更改");
+                }
+            } else {
+                if !syscfg::restore_auto_config(&self.pac) {
+                    failures.push("系统代理还原失败".to_string());
+                }
             }
             self.pac_applied = false;
         }
@@ -640,8 +672,10 @@ mod tests {
             mode: Mode::Hosts,
             override_value: None,
             override_applied: false,
+            override_written: None,
             pac: ProxySnapshot::default(),
             pac_applied: false,
+            pac_url_written: None,
             git_proxy: BTreeMap::new(),
             git_proxy_applied: false,
             sslverify_urls: BTreeMap::new(),
@@ -664,8 +698,10 @@ mod tests {
             mode: Mode::Hosts,
             override_value: None,
             override_applied: true,
+            override_written: None,
             pac: ProxySnapshot::default(),
             pac_applied: false,
+            pac_url_written: None,
             git_proxy: BTreeMap::new(),
             git_proxy_applied: false,
             sslverify_urls: BTreeMap::new(),
@@ -685,8 +721,10 @@ mod tests {
             mode: Mode::Pac,
             override_value: None,
             override_applied: false,
+            override_written: None,
             pac: ProxySnapshot::default(),
             pac_applied: false,
+            pac_url_written: None,
             git_proxy: BTreeMap::new(),
             git_proxy_applied: false,
             sslverify_urls: BTreeMap::new(),

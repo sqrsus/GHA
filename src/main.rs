@@ -296,6 +296,21 @@ async fn run_headless() -> u8 {
 #[cfg(windows)]
 fn run_gui(options: GuiOptions) -> std::process::ExitCode {
     hide_own_console();
+    if !gha::syscfg::acquire_instance_lock() {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            MessageBoxW, MB_ICONINFORMATION, MB_OK, MB_SYSTEMMODAL,
+        };
+        // SAFETY: the strings are static; the call is fire-and-forget.
+        unsafe {
+            let _ = MessageBoxW(
+                None,
+                windows::w!("gha 已在运行中，请勿重复启动。"),
+                windows::w!("gha"),
+                MB_OK | MB_ICONINFORMATION | MB_SYSTEMMODAL,
+            );
+        }
+        return std::process::ExitCode::SUCCESS;
+    }
     let code = gha::window::run(options);
     if options.selftest {
         println!("GUI SELFTEST OK");

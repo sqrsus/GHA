@@ -316,6 +316,12 @@ pub fn proxy_override_value() -> Option<String> {
     reg_read_string(VALUE_OVERRIDE)
 }
 
+/// Reads the current `AutoConfigURL` registry value, for transactional
+/// restore: only restore when the value still points at our PAC URL.
+pub fn auto_config_url() -> Option<String> {
+    reg_read_string(VALUE_AUTOCONFIG)
+}
+
 /// `proxy_override_add` : append patterns to the current list.
 /// The pre-existing value is deliberately *not* returned: the caller snapshots
 /// it with [`proxy_override_value`] before calling, so the original text —
@@ -865,6 +871,41 @@ pub fn pid_alive(pid: u32) -> bool {
     #[cfg(not(windows))]
     {
         std::path::Path::new(&format!("/proc/{pid}")).exists()
+    }
+}
+
+/// #1: Acquire a process-lifetime named mutex to prevent two instances
+/// from running simultaneously. Returns true when this instance owns
+/// the lock; false when another instance is already running.
+/// The handle is intentionally leaked (never closed) so it lives for
+/// the entire process lifetime, which is what makes it a real lock.
+pub fn acquire_instance_lock() -> bool {
+    #[cfg(windows)]
+    {
+        use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError};
+        use windows::Win32::System::Threading::{CreateMutexW, SECURITY_ATTRIBUTES};
+        // SAFETY: the mutex name is a fixed constant; the handle is
+        // leaked via mem::forget so it outlives all other cleanup.
+        unsafe {
+            let name: Vec<u16> = "Global\\gha_single_instance\0".encode_utf16().collect();
+            let attrs = SECURITY_ATTRIBUTES {
+                nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+                lpSecurityDescriptor: std::ptr::null_mut(),
+                bInheritHandle: false,
+            };
+            let handle = CreateMutexW(Some(&attrs), false, windows::PCWSTR(name.as_ptr()));
+            match handle {
+                Ok(h) => {
+                    std::mem::forget(h);
+                    GetLastError() != ERROR_ALREADY_EXISTS
+                }
+                Err(_) => false,
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        true
     }
 }
 

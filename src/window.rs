@@ -11,7 +11,7 @@
 
 use std::ffi::c_void;
 use std::process::ExitCode;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
@@ -241,6 +241,10 @@ struct BallWindow {
 
     rate: RateMeter,
     stale_checked: bool,
+    /// Result of the async stale recovery (Some(true) = recovered).
+    stale_result: Arc<Mutex<Option<bool>>>,
+    /// Background thread running recover_from_state().
+    stale_thread: Option<std::thread::JoinHandle<()>>,
     selftest_deadline: Option<Instant>,
     drag: Option<Drag>,
 }
@@ -279,6 +283,8 @@ impl BallWindow {
             stop_deadline: None,
             rate: RateMeter::new(),
             stale_checked: false,
+            stale_result: Arc::new(Mutex::new(None)),
+            stale_thread: None,
             selftest_deadline: options
                 .selftest
                 .then(|| Instant::now() + Duration::from_millis(1_800)),
@@ -288,11 +294,19 @@ impl BallWindow {
         Some(this)
     }
 
- /// First paint is already done; this arms the timers and undoes whatever a
- /// killed instance left behind.
+    /// First paint is already done; this arms the timers and starts the
+    /// stale recovery in a background thread so the UI thread is never
+    /// blocked on registry / hosts file I/O.
     fn start(&mut self, window: HWND) {
         if !self.stale_checked {
-            self.check_stale();
+            self.stale_checked = true;
+            if crate::syscfg::supported() {
+                let result = Arc::clone(&self.stale_result);
+                self.stale_thread = Some(std::thread::spawn(move || {
+                    let recovered = engine::recover_from_state();
+                    *result.lock().expect("stale result") = Some(recovered);
+                }));
+            }
         }
         self.sync_timers(window);
     }
@@ -458,21 +472,9 @@ impl BallWindow {
         self.rate.sample(total, now);
     }
 
- /// `_check_stale` : undo what a killed instance left behind.
-    fn check_stale(&mut self) {
-        self.stale_checked = true;
-        if !crate::syscfg::supported() {
-            return;
-        }
-        if engine::recover_from_state() {
-            self.notice = Some(
-                "上次程序异常退出，系统设置还停在加速状态。\n这会让浏览器无法正常访问，已为你还原。"
-                    .to_string(),
-            );
-        }
-    }
+ /// `_check_stale` : un    }
 
- /// One animation step: ease the speed towards the target, redraw, and keep
+    /// One animation step: ease the speed towards the target, redraw, and keep
  /// the timer alive only while something is actually moving.
     fn step_spin(&mut self, window: HWND) {
         let now = Instant::now();
@@ -498,6 +500,21 @@ impl BallWindow {
             return;
         }
         self.drain_events(window);
+
+        // Check if the background stale recovery has finished.
+        if self.stale_thread.is_some() {
+            if let Some(recovered) = self.stale_result.lock().expect("stale result").take() {
+                if let Some(handle) = self.stale_thread.take() {
+                    let _ = handle.join();
+                }
+                if recovered {
+                    self.notice = Some(
+                        "上次程序异常退出，系统设置还停在加速状态。\n这会让浏览器无法正常访问，已为你还原。"
+                            .to_string(),
+                    );
+                }
+            }
+        }
 
         if self.phase == Phase::Stopping
             && self
