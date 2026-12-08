@@ -138,8 +138,7 @@ fn check() -> u8 {
     let home = config::home_dir();
     println!("版本        {}", config::VERSION);
     println!("状态目录    {}", home.display());
-    println!("端点文件    {}", config::endpoints_file().display());
-    println!("用量文件    {}", config::usage_file().display());
+    println!("端点列表    内置 {} 项", Endpoints::new().hosts().len());
     println!("证书目录    {}", config::ca_dir().display());
     println!("域名提示    {}", config::hints_file().display());
     println!(

@@ -5,7 +5,7 @@
 //! | Python        | Rust          | Notes                                            |
 //! |---------------|---------------|--------------------------------------------------|
 //! | `config.py`   | [`config`]    | constants, domain policy, wildcard matching      |
-//! | `store.py`    | [`store`]     | `usage.json` / `endpoints.json`                  |
+//! | `store.py`    | [`store`]     | built-in endpoints + in-memory host set          |
 //! | `dnsclient.py`| [`dns`]       | multi-source DoH race + system resolver          |
 //! | `resolver.py` | [`resolver`]  | per-host address table, RTT ordering             |
 //! | —             | [`http1`]     | hand-rolled HTTP/1.1 head parse for DoH + relay  |

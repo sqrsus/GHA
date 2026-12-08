@@ -13,13 +13,15 @@ use tokio::time::timeout;
 use crate::certs;
 use crate::config;
 use crate::logging::LogFn;
-use crate::proxy::message::{error_response, is_pac_request, response_keep_alive, Request, Response, ProxyError, HEAD_END, CRLF, Stats};
+use crate::proxy::message::{
+    error_response, is_pac_request, response_keep_alive, ProxyError, Request, Response, Stats,
+    CRLF, HEAD_END,
+};
 use crate::tls::{self, Conn, ConnError};
 
 use super::GhxServer;
 
 impl GhxServer {
-
     pub(crate) async fn reverse_http(
         &self,
         mut client: Conn,
@@ -214,10 +216,7 @@ impl GhxServer {
             .cloned()
             .unwrap_or_else(|| "没有可用地址".to_string());
         self.resolver.invalidate(host).await;
-        Err(ProxyError::new(
-            502,
-            format!("无法连接 {host}（{detail}）"),
-        ))
+        Err(ProxyError::new(502, format!("无法连接 {host}（{detail}）")))
     }
 
     /// `_verify_peer` (`server.py:461`): IP literals are exempt; a chain with no
@@ -245,10 +244,7 @@ impl GhxServer {
         if settings.tls_ignore_name_mismatch {
             return Ok(());
         }
-        Err(ProxyError::new(
-            502,
-            format!("{host} 的证书与域名不符"),
-        ))
+        Err(ProxyError::new(502, format!("{host} 的证书与域名不符")))
     }
 
     /// `_relay_request_body` (`server.py:474`).
@@ -283,7 +279,9 @@ impl GhxServer {
     ) -> Result<(Option<Response>, bool), ConnError> {
         let idle = Some(Duration::from_secs_f64(config::CLIENT_IDLE_TIMEOUT));
         let (head, response) = loop {
-            let head = upstream.read_until(HEAD_END, config::MAX_HEADER, idle).await?;
+            let head = upstream
+                .read_until(HEAD_END, config::MAX_HEADER, idle)
+                .await?;
             if !head.ends_with(HEAD_END) {
                 return Err(ConnError::Closed);
             }
@@ -548,13 +546,8 @@ impl GhxServer {
 
 /// Stands in for `tokio::io::copy` where a per-read idle timeout and byte
 /// accounting are required.
-async fn pump_direction<R, W>(
-    src: &mut R,
-    dst: &mut W,
-    stats: &Stats,
-    upload: bool,
-    log: &LogFn,
-) where
+async fn pump_direction<R, W>(src: &mut R, dst: &mut W, stats: &Stats, upload: bool, log: &LogFn)
+where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 {
@@ -592,9 +585,11 @@ pub(crate) fn peer_of(stream: &TcpStream) -> String {
 
 #[cfg(test)]
 mod tests {
-    use crate::proxy::GhxServer;
-    use crate::proxy::message::{error_response, is_pac_request, split_authority, Request, Response};
     use crate::config::DomainSet;
+    use crate::proxy::message::{
+        error_response, is_pac_request, split_authority, Request, Response,
+    };
+    use crate::proxy::GhxServer;
     use crate::resolver::DomainResolver;
     use crate::tls::Conn;
     use std::sync::Arc;
@@ -657,12 +652,18 @@ mod tests {
     fn body_framing_prefers_chunked() {
         let raw = b"POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n";
         assert_eq!(
-            Request::parse(raw, "http", 80).unwrap().body_framing().unwrap(),
+            Request::parse(raw, "http", 80)
+                .unwrap()
+                .body_framing()
+                .unwrap(),
             ("chunked", 0)
         );
         let raw = b"POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 42\r\n\r\n";
         assert_eq!(
-            Request::parse(raw, "http", 80).unwrap().body_framing().unwrap(),
+            Request::parse(raw, "http", 80)
+                .unwrap()
+                .body_framing()
+                .unwrap(),
             ("length", 42)
         );
     }
@@ -692,7 +693,10 @@ mod tests {
         // Identical duplicates are legal (RFC 7230 §3.3.2) and forwarded.
         let raw = b"POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 7\r\nContent-Length: 7\r\n\r\n";
         assert_eq!(
-            Request::parse(raw, "http", 80).unwrap().body_framing().unwrap(),
+            Request::parse(raw, "http", 80)
+                .unwrap()
+                .body_framing()
+                .unwrap(),
             ("length", 7)
         );
         // Conflicting duplicates are a smuggling vector: rejected.
@@ -808,7 +812,7 @@ mod tests {
 
     fn server() -> Arc<GhxServer> {
         let resolver = DomainResolver::new(
-            Endpoints::with_path(std::env::temp_dir().join("gha-proxy-test-endpoints.json")),
+            Endpoints::new(),
             Arc::new(DomainSet::new()),
             crate::logging::noop_sink(),
             Arc::new(|_host: &str, _ips: &[String]| {}),
@@ -881,7 +885,9 @@ mod tests {
 
     #[tokio::test]
     async fn relays_a_length_framed_response() {
-        let response = b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nContent-Type: text/plain\r\n\r\nhello".to_vec();
+        let response =
+            b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nContent-Type: text/plain\r\n\r\nhello"
+                .to_vec();
         let port = upstream(response).await;
         let request = format!(
             "GET http://127.0.0.1:{port}/hello HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
@@ -907,12 +913,16 @@ mod tests {
         let out = run_relay(server(), request.as_bytes()).await;
         let text = String::from_utf8_lossy(&out);
         // The chunk framing must survive untouched: no de-chunking, no re-chunk.
-        assert!(text.contains("5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n"), "got {text:?}");
+        assert!(
+            text.contains("5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n"),
+            "got {text:?}"
+        );
     }
 
     #[tokio::test]
     async fn keeps_the_connection_for_a_second_request() {
-        let response = b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\nConnection: keep-alive\r\n\r\nA".to_vec();
+        let response =
+            b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\nConnection: keep-alive\r\n\r\nA".to_vec();
         let port = upstream(response).await;
         let server = server();
         let (mut browser, proxy_side) = tokio::io::duplex(64 * 1024);
@@ -924,9 +934,8 @@ mod tests {
                     .await;
             }
         });
-        let first = format!(
-            "GET http://127.0.0.1:{port}/one HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"
-        );
+        let first =
+            format!("GET http://127.0.0.1:{port}/one HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
         browser.write_all(first.as_bytes()).await.unwrap();
         let mut buffer = vec![0u8; 512];
         let read = browser.read(&mut buffer).await.unwrap();
@@ -956,7 +965,10 @@ mod tests {
         );
         let out = run_relay(server(), request.as_bytes()).await;
         let text = String::from_utf8_lossy(&out);
-        assert!(text.starts_with("HTTP/1.1 502 Bad Gateway\r\n"), "got {text:?}");
+        assert!(
+            text.starts_with("HTTP/1.1 502 Bad Gateway\r\n"),
+            "got {text:?}"
+        );
         assert!(text.contains("无法连接 127.0.0.1"), "got {text:?}");
     }
 
@@ -984,7 +996,10 @@ mod tests {
     async fn missing_host_is_a_400() {
         let out = run_relay(server(), b"GET /x HTTP/1.1\r\n\r\n").await;
         let text = String::from_utf8_lossy(&out);
-        assert!(text.starts_with("HTTP/1.1 400 Bad Request\r\n"), "got {text:?}");
+        assert!(
+            text.starts_with("HTTP/1.1 400 Bad Request\r\n"),
+            "got {text:?}"
+        );
         assert!(text.contains("缺少 Host"));
     }
 

@@ -142,7 +142,9 @@ impl DomainResolver {
             // Prune idle entries instead of letting the map grow forever (#4).
             if inner.locks.len() > 256 {
                 let now = Instant::now();
-                inner.locks.retain(|_, (_, stamp)| now.duration_since(*stamp) < LOCK_TTL);
+                inner
+                    .locks
+                    .retain(|_, (_, stamp)| now.duration_since(*stamp) < LOCK_TTL);
             }
             let entry = inner
                 .locks
@@ -397,7 +399,6 @@ impl DomainResolver {
                     }
                     let _ = me.refresh(&host, config::HTTPS_PORT_BASE, true).await;
                 }
-                me.endpoints.lock().await.save(false);
                 tokio::time::sleep(Duration::from_secs_f64(config::REFRESH_PAUSE)).await;
             }
         });
@@ -422,7 +423,7 @@ mod tests {
 
     fn resolver() -> Arc<DomainResolver> {
         DomainResolver::new(
-            Endpoints::with_path(std::env::temp_dir().join("gha-resolver-test.json")),
+            Endpoints::new(),
             Arc::new(DomainSet::new()),
             crate::logging::noop_sink(),
             Arc::new(|_host: &str, _ips: &[String]| {}),

@@ -9,7 +9,7 @@ use std::time::SystemTime;
 
 use tokio::net::TcpListener;
 
-pub const VERSION: &str = "0.9.6";
+pub const VERSION: &str = "0.9.7";
 
 pub const SSH_PORT_BASE: u16 = 22;
 pub const GIT_PORT_BASE: u16 = 9418;
@@ -64,14 +64,6 @@ pub fn app_dir() -> PathBuf {
             })
         })
         .unwrap_or_else(|| PathBuf::from("."))
-}
-
-pub fn usage_file() -> PathBuf {
-    home_dir().join("usage.json")
-}
-
-pub fn endpoints_file() -> PathBuf {
-    home_dir().join("endpoints.json")
 }
 
 pub fn hints_file() -> PathBuf {

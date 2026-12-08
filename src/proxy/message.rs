@@ -5,7 +5,7 @@
 //! `Response.build` do. Framing decisions (chunked / length / EOF) follow the
 //! incoming message rather than re-chunking it.
 
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 pub const CRLF: &[u8] = b"\r\n";
 pub const HEAD_END: &[u8] = b"\r\n\r\n";
@@ -55,23 +55,9 @@ pub struct Stats {
     requests: AtomicU64,
     bytes_up: AtomicU64,
     bytes_down: AtomicU64,
-    /// Relay tasks currently alive, shown in the floating-ball hover card.
-    active_connections: AtomicUsize,
 }
 
 impl Stats {
-    pub fn connections(&self) -> usize {
-        self.active_connections.load(Ordering::Relaxed)
-    }
-
-    pub(crate) fn connection_opened(&self) {
-        self.active_connections.fetch_add(1, Ordering::Relaxed);
-    }
-
-    pub(crate) fn connection_closed(&self) {
-        self.active_connections.fetch_sub(1, Ordering::Relaxed);
-    }
-
     pub fn snapshot(&self) -> (u64, u64, u64) {
         (
             self.requests.load(Ordering::Relaxed),
@@ -138,7 +124,8 @@ impl Request {
     /// instead, exactly like the Python version.
     #[allow(dead_code)]
     pub fn upgrade(&self) -> bool {
-        self.header("upgrade").is_some_and(|value| !value.is_empty())
+        self.header("upgrade")
+            .is_some_and(|value| !value.is_empty())
     }
 
     /// `body_framing` (`server.py:65`): `("chunked"|"length"|"none", size)`.
@@ -267,7 +254,11 @@ impl Request {
         // let the client and the upstream disagree about the connection.
         let dropped = hop_header_names(&self.headers);
         for (name, value) in &self.headers {
-            if is_hop_header(name) || dropped.iter().any(|header| name.eq_ignore_ascii_case(header.as_bytes())) {
+            if is_hop_header(name)
+                || dropped
+                    .iter()
+                    .any(|header| name.eq_ignore_ascii_case(header.as_bytes()))
+            {
                 continue;
             }
             out.extend_from_slice(name);
@@ -312,9 +303,7 @@ impl Response {
     /// conflicting framing from upstream is a protocol violation: the caller
     /// must close both legs instead of guessing a boundary.
     pub fn body_framing(&self) -> Result<&'static str, ProxyError> {
-        let transfer_encoding = self
-            .header_text("transfer-encoding")
-            .to_ascii_lowercase();
+        let transfer_encoding = self.header_text("transfer-encoding").to_ascii_lowercase();
         if !transfer_encoding.is_empty() {
             if !transfer_encoding.contains("chunked") {
                 return Err(ProxyError::new(502, "上游返回了不支持的 Transfer-Encoding"));
@@ -413,7 +402,11 @@ impl Response {
         out.extend_from_slice(b"\r\n");
         let dropped = hop_header_names(&self.headers);
         for (name, value) in &self.headers {
-            if is_hop_header(name) || dropped.iter().any(|header| name.eq_ignore_ascii_case(header.as_bytes())) {
+            if is_hop_header(name)
+                || dropped
+                    .iter()
+                    .any(|header| name.eq_ignore_ascii_case(header.as_bytes()))
+            {
                 continue;
             }
             out.extend_from_slice(name);
@@ -551,8 +544,7 @@ pub(crate) fn split_host_header(value: &str, default_port: u16) -> (String, u16)
             None => (rest, ""),
         };
         let port_text = tail.trim_start_matches(':');
-        let port = if !port_text.is_empty() && port_text.bytes().all(|byte| byte.is_ascii_digit())
-        {
+        let port = if !port_text.is_empty() && port_text.bytes().all(|byte| byte.is_ascii_digit()) {
             port_text.parse().unwrap_or(default_port)
         } else {
             default_port
@@ -606,19 +598,17 @@ pub(crate) fn response_keep_alive(response: Option<&Response>) -> bool {
 // server
 // ---------------------------------------------------------------------------
 
-
 #[cfg(test)]
 mod tests {
     use super::Stats;
 
     #[test]
-    fn active_connections_tracks_open_and_close() {
+    fn counters_track_requests_and_traffic() {
         let stats = Stats::default();
-        assert_eq!(stats.connections(), 0);
-        stats.connection_opened();
-        stats.connection_opened();
-        assert_eq!(stats.connections(), 2);
-        stats.connection_closed();
-        assert_eq!(stats.connections(), 1);
+        assert_eq!(stats.snapshot(), (0, 0, 0));
+        stats.add_request();
+        stats.add_bytes(10, true);
+        stats.add_bytes(20, false);
+        assert_eq!(stats.snapshot(), (1, 10, 20));
     }
 }

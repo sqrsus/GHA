@@ -51,7 +51,6 @@ use crate::ball::{self, Geometry, Pixel, Renderer, Spin};
 use crate::config::DomainSet;
 use crate::engine::{self, Engine, Event, RunState, STOP_WATCHDOG};
 use crate::session::{self, Phase, RateMeter};
-use crate::store::Usage;
 
 const CLASS_NAME: PCWSTR = w!("GhaFloatingBall");
 const WINDOW_NAME: PCWSTR = w!("GitHub一键加速");
@@ -65,8 +64,6 @@ const TIMER_POLL: usize = 2;
 /// How often the engine is polled. Fast enough that a state change or a burst
 /// of traffic reaches the ball without a visible lag, slow enough to be free.
 const POLL_MS: u32 = 100;
-/// How often usage totals are written to disk.
-const USAGE_SAVE_MS: u64 = 1_000;
 /// How long the ball waits for the engine to put the system settings back.
 const EXIT_GRACE: Duration = Duration::from_secs(4);
 /// Preview mode: spin as if a fast line were flowing.
@@ -242,10 +239,6 @@ struct BallWindow {
     /// the poll and stack another dialog on top of it.
     dialog: bool,
 
-    usage: Usage,
-    usage_mark: (u64, u64, u64),
-    usage_server: Option<usize>,
-    usage_at: Instant,
     stop_deadline: Option<Instant>,
 
     rate: RateMeter,
@@ -285,10 +278,6 @@ impl BallWindow {
             phase: Phase::Idle,
             notice: None,
             dialog: false,
-            usage: Usage::fresh(),
-            usage_mark: (0, 0, 0),
-            usage_server: None,
-            usage_at: Instant::now(),
             stop_deadline: None,
             rate: RateMeter::new(),
             stale_checked: false,
@@ -362,8 +351,6 @@ impl BallWindow {
             return;
         };
         self.set_phase(window, Phase::Starting);
-        self.usage_mark = (0, 0, 0);
-        self.usage_server = None;
         // Fresh counters: do not let the previous session's total spike the
         // spin meter on the first frame.
         self.rate.reset();
@@ -407,7 +394,6 @@ impl BallWindow {
         if self.phase != Phase::Stopping {
             return;
         }
-        self.settle_usage();
         self.engine = None;
         self.stop_deadline = None;
         self.set_phase(window, Phase::Idle);
@@ -439,7 +425,6 @@ impl BallWindow {
                     self.notice = Some(format!("启动失败：{message}"));
                 }
                 RunState::Stopped => {
-                    self.settle_usage();
                     self.engine = None;
                     self.stop_deadline = None;
                     self.set_phase(window, Phase::Idle);
@@ -459,37 +444,6 @@ impl BallWindow {
                 Err(_) => break,
             }
         }
-    }
-
-    /// Accumulate the delta since the previous sample, tolerating a counter
-    /// reset when the server instance changes.
-    fn track_usage(&mut self, server: &Arc<crate::proxy::GhxServer>) {
-        let pointer = Arc::as_ptr(server) as usize;
-        if self.usage_server != Some(pointer) {
-            self.usage_server = Some(pointer);
-            self.usage_mark = (0, 0, 0);
-        }
-        let current = server.stats().snapshot();
-        let mark = self.usage_mark;
-        if current.0 < mark.0 || current.1 < mark.1 || current.2 < mark.2 {
-            self.usage_mark = current;
-            return;
-        }
-        let delta = (current.0 - mark.0, current.1 - mark.1, current.2 - mark.2);
-        if delta == (0, 0, 0) {
-            return;
-        }
-        self.usage_mark = current;
-        self.usage.add(delta.0, delta.1, delta.2);
-    }
-
-    fn settle_usage(&mut self) {
-        if let Some(engine) = self.engine.as_ref() {
-            if let Some(server) = engine.server() {
-                self.track_usage(&server);
-            }
-        }
-        self.usage.save(true);
     }
 
     /// Feed the meter the proxy's cumulative byte counters.
@@ -536,7 +490,7 @@ impl BallWindow {
     }
 
     /// One poll of everything the ball does not get told about: engine events,
-    /// usage totals, throughput, the stop watchdog and the smoke test.
+    /// throughput, the stop watchdog and the smoke test.
     ///
     /// It deliberately does *not* advance or draw the animation. The spin timer
     /// owns every frame; stepping here as well used to redraw the seams at the
@@ -556,14 +510,6 @@ impl BallWindow {
             self.stop_watchdog(window);
         }
         self.sample_rate(Instant::now());
-        if self.usage_at.elapsed() >= Duration::from_millis(USAGE_SAVE_MS) {
-            self.usage_at = Instant::now();
-            if let Some(engine) = self.engine.as_ref() {
-                if let Some(server) = engine.server() {
-                    self.track_usage(&server);
-                }
-            }
-        }
 
         if let Some(deadline) = self.selftest_deadline {
             if Instant::now() >= deadline {
@@ -767,7 +713,6 @@ impl BallWindow {
                 std::thread::sleep(Duration::from_millis(50));
             }
         }
-        self.settle_usage();
         // SAFETY: tearing down our own window ends the message loop through
         // the WM_DESTROY path.
         unsafe {
@@ -816,17 +761,11 @@ impl BallWindow {
 impl Drop for BallWindow {
     fn drop(&mut self) {
         // A window destroyed by the system (log-off, session end) never went
-        // through `exit_now`; make sure the system settings and the usage file
-        // do not keep the state of a run that is gone.
+        // through `exit_now`; make sure the system settings do not keep the
+        // state of a run that is gone.
         if let Some(engine) = self.engine.as_ref() {
             engine.stop();
         }
-        if let Some(engine) = self.engine.as_ref() {
-            if let Some(server) = engine.server() {
-                self.track_usage(&server);
-            }
-        }
-        self.usage.save(true);
     }
 }
 

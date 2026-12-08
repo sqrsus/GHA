@@ -8,7 +8,7 @@
 mod message;
 mod relay;
 
-pub use message::{Request, Response, ProxyError, split_authority, is_pac_request};
+pub use message::{is_pac_request, split_authority, ProxyError, Request, Response};
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -27,23 +27,6 @@ use crate::proxy::message::{error_response, split_crlf, Stats, HEAD_END, MAX_HEL
 use crate::proxy::relay::peer_of;
 use crate::resolver::DomainResolver;
 use crate::tls::{self, Conn, ConnError};
-
-/// Decrements the live-connection counter when a relay task finishes or is
-/// aborted on shutdown. Tokio drops the task future, so `Drop` always runs.
-struct ConnectionGuard(Arc<Stats>);
-
-impl ConnectionGuard {
-    fn new(stats: Arc<Stats>) -> Self {
-        stats.connection_opened();
-        Self(stats)
-    }
-}
-
-impl Drop for ConnectionGuard {
-    fn drop(&mut self) {
-        self.0.connection_closed();
-    }
-}
 
 #[derive(Clone)]
 enum Kind {
@@ -115,12 +98,8 @@ impl GhxServer {
         // Bind each port for real as it is chosen (#5): the socket stays owned
         // by the returned listener, so nothing can steal the port between the
         // probe and the bind.
-        let (https_listener, https_port) = config::bind_port(
-            config::HTTPS_PORT_BASE,
-            &[],
-            self.host.as_str(),
-        )
-        .await?;
+        let (https_listener, https_port) =
+            config::bind_port(config::HTTPS_PORT_BASE, &[], self.host.as_str()).await?;
         if strict && https_port != config::HTTPS_PORT_BASE {
             return Err(format!(
                 "端口 {} 已被占用，浏览器只会连到这个端口，请先腾出它再启动",
@@ -128,33 +107,17 @@ impl GhxServer {
             ));
         }
         let mut used: Vec<u16> = vec![https_port];
-        let (http_listener, http_port) = config::bind_port(
-            config::HTTP_PORT_BASE,
-            &used,
-            self.host.as_str(),
-        )
-        .await?;
+        let (http_listener, http_port) =
+            config::bind_port(config::HTTP_PORT_BASE, &used, self.host.as_str()).await?;
         used.push(http_port);
-        let (git_listener, git_port) = config::bind_port(
-            config::GIT_PORT_BASE,
-            &used,
-            self.host.as_str(),
-        )
-        .await?;
+        let (git_listener, git_port) =
+            config::bind_port(config::GIT_PORT_BASE, &used, self.host.as_str()).await?;
         used.push(git_port);
-        let (ssh_listener, ssh_port) = config::bind_port(
-            config::SSH_PORT_BASE,
-            &used,
-            self.host.as_str(),
-        )
-        .await?;
+        let (ssh_listener, ssh_port) =
+            config::bind_port(config::SSH_PORT_BASE, &used, self.host.as_str()).await?;
         used.push(ssh_port);
-        let (proxy_listener, proxy_port) = config::bind_port(
-            config::PROXY_PORT_BASE,
-            &used,
-            self.host.as_str(),
-        )
-        .await?;
+        let (proxy_listener, proxy_port) =
+            config::bind_port(config::PROXY_PORT_BASE, &used, self.host.as_str()).await?;
 
         let mut ports = BTreeMap::new();
         ports.insert("https".to_string(), https_port);
@@ -185,7 +148,6 @@ impl GhxServer {
                         let worker = Arc::clone(&me);
                         let kind = kind.clone();
                         let task = tokio::spawn(async move {
-                            let _guard = ConnectionGuard::new(worker.stats());
                             worker.dispatch(kind, stream).await;
                         });
                         me.track(task);
@@ -300,8 +262,8 @@ impl GhxServer {
             Ok(head) if head.ends_with(HEAD_END) => head,
             _ => return,
         };
-        let first_line = String::from_utf8_lossy(split_crlf(&head).first().copied().unwrap_or(b""))
-            .into_owned();
+        let first_line =
+            String::from_utf8_lossy(split_crlf(&head).first().copied().unwrap_or(b"")).into_owned();
         let parts: Vec<&str> = first_line.split(' ').collect();
         if parts.len() < 2 {
             return;
@@ -312,7 +274,9 @@ impl GhxServer {
             match split_authority(target, 443) {
                 Ok((host, port)) => self.tunnel(conn, &host, port).await,
                 Err(error) => {
-                    let _ = conn.write(&error_response(error.status, &error.message)).await;
+                    let _ = conn
+                        .write(&error_response(error.status, &error.message))
+                        .await;
                 }
             }
             return;
