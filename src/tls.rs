@@ -137,6 +137,9 @@ impl Conn {
         loop {
             if let Some(index) = find(&self.buf, sep) {
                 let end = index + sep.len();
+                if end > limit {
+                    return Err(ConnError::TooLong);
+                }
                 let data = self.buf.drain(..end).collect();
                 return Ok(data);
             }

@@ -118,7 +118,17 @@ fn main() -> std::process::ExitCode {
             );
             0
         }
-        Some("--run") => runtime.block_on(run_headless()),
+        Some("--run") => {
+            #[cfg(windows)]
+            if !gha::syscfg::acquire_instance_lock() {
+                eprintln!("gha: 已在运行中，请勿重复启动");
+                0
+            } else {
+                runtime.block_on(run_headless())
+            }
+            #[cfg(not(windows))]
+            { runtime.block_on(run_headless()) }
+        }
         Some(other) => {
             eprintln!("gha: 未知参数 {other}\n\n{USAGE}");
             2

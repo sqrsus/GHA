@@ -675,7 +675,7 @@ impl GhxServer {
                     }
                 }
             }
-            self.relay_exact(src, dst, size + 2, upload).await?;
+            self.relay_exact(src, dst, size.checked_add(2).ok_or(ConnError::TooLong)?, upload).await?;
         }
     }
 

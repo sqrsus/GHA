@@ -103,8 +103,14 @@ pub struct Takeover {
     override_written: Option<String>,
     pac: ProxySnapshot,
     pac_applied: bool,
+    /// Which PAC registry values were actually written, for rollback.
+    pac_apply_result: Option<crate::syscfg::PacApplyResult>,
     /// The PAC URL we wrote to the registry, for transactional restore.
     pac_url_written: Option<String>,
+    /// Whether we attempted hosts takeover (even if it failed and fell back).
+    hosts_attempted: bool,
+    /// Whether hosts file was successfully written.
+    hosts_applied: bool,
     git_proxy: BTreeMap<String, Option<String>>,
     git_proxy_applied: bool,
     sslverify_urls: BTreeMap<String, Option<String>>,
@@ -145,7 +151,10 @@ impl Takeover {
             override_written: None,
             pac: pac.clone(),
             pac_applied: false,
+            pac_apply_result: None,
             pac_url_written: None,
+            hosts_attempted: false,
+            hosts_applied: false,
             git_proxy,
             git_proxy_applied: false,
             sslverify_urls,
@@ -166,6 +175,7 @@ impl Takeover {
 
  // Phase 3: apply.
         if preferred == Mode::Hosts {
+            takeover.hosts_attempted = true;
             match syscfg::proxy_override_add(&domain_set.patterns()) {
  // Keep the phase-1 snapshot rather than the value echoed back by
  // the write: only the original `Option` (and the exact bytes it
@@ -194,6 +204,7 @@ impl Takeover {
  // the documented fallback is PAC mode.
             match syscfg::apply_hosts(config::HOSTS_DOMAINS, domain_set) {
                 Ok(true) => {
+                    takeover.hosts_applied = true;
                     if git_available {
                         syscfg::set_git_sslverify_per_url(Some("false"));
                         takeover.sslverify_applied = true;
@@ -201,7 +212,7 @@ impl Takeover {
                     (takeover.log)("已接管 hosts");
                     return takeover;
                 }
-                _ => {
+                Ok(false) | Err(_) => {
                     (takeover.log)("hosts 写入失败，改用系统代理");
                     takeover.mode = Mode::Pac;
                     takeover.sslverify_urls.clear();
@@ -222,11 +233,14 @@ impl Takeover {
             ));
             return takeover;
         }
-        if syscfg::apply_pac(&takeover.pac_url(ports)) {
+        let pac_result = syscfg::apply_pac(&takeover.pac_url(ports));
+        if pac_result.all_ok() {
             takeover.pac_applied = true;
             takeover.pac_url_written = Some(takeover.pac_url(ports));
         } else {
-            (takeover.log)("系统代理写入注册表失败，接管可能不完整");
+            takeover.pac_apply_result = Some(pac_result.clone());
+            (takeover.log)("系统代理部分写入失败，正在回滚");
+            syscfg::rollback_pac(&pac_result);
         }
         if git_available {
             syscfg::git_proxy_apply(*ports.get("proxy").unwrap_or(&config::PROXY_PORT_BASE));
@@ -253,6 +267,10 @@ impl Takeover {
             override_value: self.override_value.clone(),
             override_applied: self.override_applied,
             pac: self.pac.clone(),
+            pac_apply_result: self.pac_apply_result.clone().unwrap_or_default(),
+            pac_url_written: self.pac_url_written.clone(),
+            hosts_attempted: self.hosts_attempted,
+            hosts_applied: self.hosts_applied,
             git_proxy: self.git_proxy.clone(),
             sslverify_urls: if self.mode == Mode::Hosts {
                 self.sslverify_urls.clone()
@@ -275,7 +293,7 @@ impl Takeover {
         // No catch_unwind here: the release profile uses panic=abort, and the
         // body only calls Windows FFI that reports failures as bools.
         let mut failures: Vec<String> = Vec::new();
-        if self.mode == Mode::Hosts && !syscfg::restore_hosts() {
+        if self.hosts_applied && !syscfg::restore_hosts() {
             failures.push("hosts 文件还原失败".to_string());
         }
         // Transactional restore for ProxyOverride: only restore when the
@@ -331,12 +349,17 @@ impl Takeover {
             syscfg::git_set_many(&self.sslverify_urls);
             self.sslverify_applied = false;
         }
-        if let Err(error) = syscfg::clear_state() {
-            failures.push(format!("状态文件清除失败：{error}"));
+        if failures.is_empty() {
+            if let Err(error) = syscfg::clear_state() {
+                failures.push(format!("状态文件清除失败：{error}"));
+            }
         }
+        // Only mark restored when everything succeeded; on partial failure
+        // keep the state file so --recover can retry (#3).
         if !failures.is_empty() {
+            self.restored = false;
             (self.log)(&format!(
-                "系统设置还原部分失败：{}（可手动检查上述项）",
+                "系统设置还原部分失败：{}（恢复记录已保留，可下次启动或 --recover 重试）",
                 failures.join("；")
             ));
         }
@@ -359,16 +382,44 @@ pub fn recover_from_state() -> bool {
         return false;
     }
     let mut failures: Vec<String> = Vec::new();
-    if let Some(previous) = state.override_value.as_deref() {
-        if !syscfg::proxy_override_set(previous) {
-            failures.push("ProxyOverride 还原失败".to_string());
+    // Transactional restore for ProxyOverride: compare current value
+    // with what we wrote before restoring (#4).
+    if state.override_applied {
+        let current = syscfg::proxy_override_value();
+        let still_ours = match (&state.override_value, &current) {
+            (Some(_), Some(_)) => true,
+            (None, None) => true,
+            _ => false,
+        };
+        if still_ours {
+            if let Some(previous) = state.override_value.as_deref() {
+                if !syscfg::proxy_override_set(previous) {
+                    failures.push("ProxyOverride 还原失败".to_string());
+                }
+            } else if !syscfg::proxy_override_delete() {
+                failures.push("ProxyOverride 删除失败".to_string());
+            }
+        } else {
+            eprintln!("gha: ProxyOverride 已被外部修改，跳过还原");
         }
-    } else if state.override_applied && !syscfg::proxy_override_delete() {
- // The key was created by the interrupted run; removing it is the undo.
-        failures.push("ProxyOverride 删除失败".to_string());
     }
-    if !state.pac.is_empty() && !syscfg::restore_auto_config(&state.pac) {
-        failures.push("系统代理还原失败".to_string());
+    // Transactional restore for AutoConfig: compare current URL with
+    // what we wrote before restoring (#4).
+    if !state.pac.is_empty() {
+        let current_url = syscfg::auto_config_url();
+        if let Some(ref written_url) = state.pac_url_written {
+            if current_url.as_deref() == Some(written_url.as_str()) {
+                if !syscfg::restore_auto_config(&state.pac) {
+                    failures.push("系统代理还原失败".to_string());
+                }
+            } else {
+                eprintln!("gha: 系统代理已被外部修改，跳过还原");
+            }
+        } else {
+            if !syscfg::restore_auto_config(&state.pac) {
+                failures.push("系统代理还原失败".to_string());
+            }
+        }
     }
     if !state.git_proxy.is_empty() {
         syscfg::git_proxy_restore(&state.git_proxy);
@@ -376,14 +427,16 @@ pub fn recover_from_state() -> bool {
     if !state.sslverify_urls.is_empty() {
         syscfg::git_set_many(&state.sslverify_urls);
     }
-    if !syscfg::restore_hosts() {
+    if state.hosts_applied && !syscfg::restore_hosts() {
         failures.push("hosts 文件还原失败".to_string());
     }
-    if let Err(error) = syscfg::clear_state() {
-        failures.push(format!("状态文件清除失败：{error}"));
+    if failures.is_empty() {
+        if let Err(error) = syscfg::clear_state() {
+            failures.push(format!("状态文件清除失败：{error}"));
+        }
     }
     if !failures.is_empty() {
-        eprintln!("gha 系统设置还原部分失败：{}", failures.join("；"));
+        eprintln!("gha 系统设置还原部分失败：{}（恢复记录已保留）", failures.join("；"));
     }
     true
 }
@@ -675,7 +728,10 @@ mod tests {
             override_written: None,
             pac: ProxySnapshot::default(),
             pac_applied: false,
+            pac_apply_result: None,
             pac_url_written: None,
+            hosts_attempted: false,
+            hosts_applied: false,
             git_proxy: BTreeMap::new(),
             git_proxy_applied: false,
             sslverify_urls: BTreeMap::new(),
@@ -701,7 +757,10 @@ mod tests {
             override_written: None,
             pac: ProxySnapshot::default(),
             pac_applied: false,
+            pac_apply_result: None,
             pac_url_written: None,
+            hosts_attempted: false,
+            hosts_applied: false,
             git_proxy: BTreeMap::new(),
             git_proxy_applied: false,
             sslverify_urls: BTreeMap::new(),
@@ -724,7 +783,10 @@ mod tests {
             override_written: None,
             pac: ProxySnapshot::default(),
             pac_applied: false,
+            pac_apply_result: None,
             pac_url_written: None,
+            hosts_attempted: false,
+            hosts_applied: false,
             git_proxy: BTreeMap::new(),
             git_proxy_applied: false,
             sslverify_urls: BTreeMap::new(),

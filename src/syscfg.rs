@@ -418,15 +418,45 @@ pub fn enable_pac(pac_url: &str) -> ProxySnapshot {
 }
 
 /// The write half of `enable_pac`, callable after `state.json` already records
-/// the snapshot. Returns false when any registry write failed (#3).
-pub fn apply_pac(pac_url: &str) -> bool {
-    let ok = reg_write_dword(VALUE_ENABLE, 0)
-        && reg_delete(VALUE_SERVER)
-        && reg_write_string(VALUE_AUTOCONFIG, pac_url);
-    if ok {
+/// the snapshot. Writes three registry values in order; returns which ones
+/// succeeded so the caller can roll back partial writes (#1).
+#[derive(Debug, Clone, Default)]
+pub struct PacApplyResult {
+    pub enable_written: bool,
+    pub server_deleted: bool,
+    pub auto_config_written: bool,
+}
+
+impl PacApplyResult {
+    pub fn all_ok(&self) -> bool {
+        self.enable_written && self.server_deleted && self.auto_config_written
+    }
+}
+
+pub fn apply_pac(pac_url: &str) -> PacApplyResult {
+    let enable_written = reg_write_dword(VALUE_ENABLE, 0);
+    let server_deleted = reg_delete(VALUE_SERVER);
+    let auto_config_written = reg_write_string(VALUE_AUTOCONFIG, pac_url);
+    if enable_written && server_deleted && auto_config_written {
         notify_change();
     }
-    ok
+    PacApplyResult {
+        enable_written,
+        server_deleted,
+        auto_config_written,
+    }
+}
+
+/// Roll back a partial PAC apply: restore each value that was written.
+pub fn rollback_pac(result: &PacApplyResult) {
+    if result.enable_written || result.server_deleted || result.auto_config_written {
+        // We can't know the original values here; just clear everything
+        // to a safe state (proxy disabled, no auto-config).
+        reg_write_dword(VALUE_ENABLE, 0);
+        reg_delete(VALUE_SERVER);
+        reg_delete(VALUE_AUTOCONFIG);
+        notify_change();
+    }
 }
 
 /// `restore_auto_config` . Returns false when a write failed
@@ -783,6 +813,14 @@ pub struct TakeoverState {
     pub override_applied: bool,
     #[serde(default, deserialize_with = "null_as_default")]
     pub pac: ProxySnapshot,
+    #[serde(default)]
+    pub pac_apply_result: PacApplyResult,
+    #[serde(default)]
+    pub pac_url_written: Option<String>,
+    #[serde(default)]
+    pub hosts_attempted: bool,
+    #[serde(default)]
+    pub hosts_applied: bool,
     #[serde(default, deserialize_with = "null_as_default")]
     pub git_proxy: BTreeMap<String, Option<String>>,
     #[serde(default, deserialize_with = "null_as_default")]

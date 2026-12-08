@@ -360,8 +360,10 @@ impl DomainResolver {
         while set.join_next().await.is_some() {}
     }
 
- /// `start_auto_refresh` — 5 s delay, then refresh every
- /// known host once per second, forever.
+    /// `start_auto_refresh` — 5 s delay, then refresh known hosts
+    /// sequentially. Each refresh may include DNS + TCP latency checks,
+    /// so the actual interval is longer than REFRESH_PAUSE when many
+    /// hosts are known; this is acceptable for the warm-up use case.
     pub async fn start_auto_refresh(self: &Arc<Self>) {
         let mut slot = self.refresh_task.lock().await;
         if slot.is_some() {

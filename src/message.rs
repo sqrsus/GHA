@@ -130,8 +130,24 @@ impl Request {
     pub fn body_framing(&self) -> Result<(&'static str, usize), ProxyError> {
         let transfer_encoding = self.header_text("transfer-encoding").to_ascii_lowercase();
         if !transfer_encoding.is_empty() {
-            if !transfer_encoding.contains("chunked") {
+            // Strict token parsing: split on commas, trim, require "chunked"
+            // as an exact token, reject duplicates and unknown encodings.
+            let tokens: Vec<&str> = transfer_encoding
+                .split(',')
+                .map(|t| t.trim())
+                .filter(|t| !t.is_empty())
+                .collect();
+            let chunked_count = tokens.iter().filter(|t| **t == "chunked").count();
+            if chunked_count == 0 {
                 return Err(ProxyError::new(400, "不支持的 Transfer-Encoding"));
+            }
+            if chunked_count > 1 {
+                return Err(ProxyError::new(400, "Transfer-Encoding 重复出现 chunked"));
+            }
+            for token in &tokens {
+                if *token != "chunked" {
+                    return Err(ProxyError::new(400, "不支持的 Transfer-Encoding"));
+                }
             }
             if !self.header_text("content-length").is_empty() {
                 return Err(ProxyError::new(
@@ -298,8 +314,22 @@ impl Response {
     pub fn body_framing(&self) -> Result<&'static str, ProxyError> {
         let transfer_encoding = self.header_text("transfer-encoding").to_ascii_lowercase();
         if !transfer_encoding.is_empty() {
-            if !transfer_encoding.contains("chunked") {
+            let tokens: Vec<&str> = transfer_encoding
+                .split(',')
+                .map(|t| t.trim())
+                .filter(|t| !t.is_empty())
+                .collect();
+            let chunked_count = tokens.iter().filter(|t| **t == "chunked").count();
+            if chunked_count == 0 {
                 return Err(ProxyError::new(502, "上游返回了不支持的 Transfer-Encoding"));
+            }
+            if chunked_count > 1 {
+                return Err(ProxyError::new(502, "上游 Transfer-Encoding 重复出现 chunked"));
+            }
+            for token in &tokens {
+                if *token != "chunked" {
+                    return Err(ProxyError::new(502, "上游返回了不支持的 Transfer-Encoding"));
+                }
             }
             if !self.header_text("content-length").is_empty() {
                 return Err(ProxyError::new(

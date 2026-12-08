@@ -548,12 +548,12 @@ pub fn decode_chunked(body: &[u8]) -> Result<Vec<u8>, HttpError> {
                 }
             }
         }
-        if pos + size > body.len() {
+        if pos.checked_add(size).map_or(true, |end| end > body.len()) {
             return Err(HttpError::BadChunk("块数据不完整"));
         }
         out.extend_from_slice(&body[pos..pos + size]);
         pos += size;
-        if body.get(pos..pos + 2) != Some(b"\r\n") {
+        if pos.checked_add(2).map_or(true, |end| end > body.len()) {
             return Err(HttpError::BadChunk("块结尾缺少 CRLF"));
         }
         pos += 2;
