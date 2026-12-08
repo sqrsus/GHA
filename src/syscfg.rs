@@ -892,7 +892,7 @@ pub fn acquire_instance_lock() -> bool {
             let handle = CreateMutexW(None, false, PCWSTR(name.as_ptr()));
             match handle {
                 Ok(h) => {
-                    std::mem::forget(h);
+                    let _ = h;
                     GetLastError() != ERROR_ALREADY_EXISTS
                 }
                 Err(_) => false,
