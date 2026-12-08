@@ -1,9 +1,3 @@
-//! Port of `server.py` — the HTTP/1.1 message layer (#10 split of `proxy.rs`).
-//!
-//! Requests and responses keep their raw header bytes and are re-emitted
-//! verbatim minus the hop-by-hop set, which is what `Request.build` /
-//! `Response.build` do. Framing decisions (chunked / length / EOF) follow the
-//! incoming message rather than re-chunking it.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -11,7 +5,7 @@ pub const CRLF: &[u8] = b"\r\n";
 pub const HEAD_END: &[u8] = b"\r\n\r\n";
 
 /// Headers that describe the connection, not the message, and are therefore
-/// dropped when the relay re-frames it (`server.py:15`).
+/// dropped when the relay re-frames it .
 const HOP_HEADERS: [&str; 7] = [
     "connection",
     "keep-alive",
@@ -49,7 +43,7 @@ impl std::fmt::Display for ProxyError {
 
 impl std::error::Error for ProxyError {}
 
-/// `FlowStats` (`server.py:31`).
+/// `FlowStats` .
 #[derive(Debug, Default)]
 pub struct Stats {
     requests: AtomicU64,
@@ -83,8 +77,8 @@ impl Stats {
 // messages
 // ---------------------------------------------------------------------------
 
-/// `Request` (`server.py:36`). Header names and values stay as bytes so a
-/// non-ASCII value survives the round trip untouched (Python decodes latin-1,
+/// `Request` . Header names and values stay as bytes so a
+/// non-ASCII value survives the round trip untouched (decodes latin-1,
 /// which is the same 1:1 mapping, and re-encodes it).
 #[derive(Debug)]
 pub struct Request {
@@ -120,20 +114,19 @@ impl Request {
         !connection.contains("close")
     }
 
-    /// Kept for parity with `server.py:61`; the relay keys off the 101 status
-    /// instead, exactly like the Python version.
+ /// Kept for parity with ; the relay keys off the 101 status
+ /// instead, exactly like the version.
     #[allow(dead_code)]
     pub fn upgrade(&self) -> bool {
         self.header("upgrade")
             .is_some_and(|value| !value.is_empty())
     }
 
-    /// `body_framing` (`server.py:65`): `("chunked"|"length"|"none", size)`.
-    ///
-    /// Rejects the request-smuggling vectors: `Transfer-Encoding` together with
-    /// `Content-Length`, a `Transfer-Encoding` this proxy cannot decode, and
-    /// duplicate `Content-Length` headers that disagree (a lone duplicate with
-    /// one identical value is legal per RFC 7230 §3.3.2 and is forwarded).
+ /// `body_framing` : `("chunked"|"length"|"none", size)`.
+ /// Rejects the request-smuggling vectors: `Transfer-Encoding` together with
+ /// `Content-Length`, a `Transfer-Encoding` this proxy cannot decode, and
+ /// duplicate `Content-Length` headers that disagree (a lone duplicate with
+ /// one identical value is legal per RFC 7230 §3.3.2 and is forwarded).
     pub fn body_framing(&self) -> Result<(&'static str, usize), ProxyError> {
         let transfer_encoding = self.header_text("transfer-encoding").to_ascii_lowercase();
         if !transfer_encoding.is_empty() {
@@ -177,9 +170,9 @@ impl Request {
     }
 
     pub fn parse(head: &[u8], default_scheme: &str, default_port: u16) -> Result<Self, ProxyError> {
-        // #9: parse with httparse instead of a hand-rolled splitter, so header
-        // validation (token names, obs-fold rejection, malformed lines) matches
-        // what every other HTTP stack does.
+ // #9: parse with httparse instead of a hand-rolled splitter, so header
+ // validation (token names, obs-fold rejection, malformed lines) matches
+ // what every other HTTP stack does.
         let mut slots = [httparse::EMPTY_HEADER; 128];
         let mut request = httparse::Request::new(&mut slots);
         match request.parse(head) {
@@ -240,7 +233,7 @@ impl Request {
         Ok(parsed)
     }
 
-    /// `Request.build` (`server.py:117`).
+ /// `Request.build` .
     pub fn build(&self, keep_alive: bool) -> Vec<u8> {
         let mut out = Vec::with_capacity(256);
         out.extend_from_slice(self.method.as_bytes());
@@ -249,9 +242,9 @@ impl Request {
         out.push(b' ');
         out.extend_from_slice(self.version.as_bytes());
         out.extend_from_slice(b"\r\n");
-        // RFC 7230 §6.1: hop-by-hop headers are the fixed list plus whatever
-        // this message's own `Connection` header names. Forwarding those would
-        // let the client and the upstream disagree about the connection.
+ // RFC 7230 §6.1: hop-by-hop headers are the fixed list plus whatever
+ // this message's own `Connection` header names. Forwarding those would
+ // let the client and the upstream disagree about the connection.
         let dropped = hop_header_names(&self.headers);
         for (name, value) in &self.headers {
             if is_hop_header(name)
@@ -276,7 +269,7 @@ impl Request {
     }
 }
 
-/// `Response` (`server.py:128`).
+/// `Response` .
 #[derive(Debug)]
 pub struct Response {
     pub status: u16,
@@ -299,9 +292,9 @@ impl Response {
             .unwrap_or_default()
     }
 
-    /// Framing of the response body, mirroring `Request::body_framing`. A
-    /// conflicting framing from upstream is a protocol violation: the caller
-    /// must close both legs instead of guessing a boundary.
+ /// Framing of the response body, mirroring `Request::body_framing`. A
+ /// conflicting framing from upstream is a protocol violation: the caller
+ /// must close both legs instead of guessing a boundary.
     pub fn body_framing(&self) -> Result<&'static str, ProxyError> {
         let transfer_encoding = self.header_text("transfer-encoding").to_ascii_lowercase();
         if !transfer_encoding.is_empty() {
@@ -355,7 +348,7 @@ impl Response {
     }
 
     pub fn parse(head: &[u8]) -> Result<Self, ProxyError> {
-        // #9: same httparse basis as `Request::parse`.
+ // #9: same httparse basis as `Request::parse`.
         let mut slots = [httparse::EMPTY_HEADER; 128];
         let mut parsed = httparse::Response::new(&mut slots);
         match parsed.parse(head) {
@@ -388,8 +381,8 @@ impl Response {
         Ok(response)
     }
 
-    /// `Response.build` (`server.py:176`): the reason phrase is kept, and a
-    /// missing one must not leave a trailing space.
+ /// `Response.build` : the reason phrase is kept, and a
+ /// missing one must not leave a trailing space.
     pub fn build(&self, keep_alive: bool) -> Vec<u8> {
         let mut out = Vec::with_capacity(256);
         out.extend_from_slice(self.version.as_bytes());
@@ -447,7 +440,7 @@ pub(crate) fn is_hop_header(name: &[u8]) -> bool {
         .any(|hop| name.eq_ignore_ascii_case(hop.as_bytes()))
 }
 
-/// `_error_response` (`server.py:184`).
+/// `_error_response` .
 pub fn error_response(status: u16, message: &str) -> Vec<u8> {
     let reason = match status {
         400 => "Bad Request",
@@ -564,7 +557,7 @@ pub(crate) fn split_host_header(value: &str, default_port: u16) -> (String, u16)
     }
 }
 
-/// `_split_authority` (`server.py:654`) for CONNECT targets.
+/// `_split_authority` for CONNECT targets.
 pub fn split_authority(target: &str, default_port: u16) -> Result<(String, u16), ProxyError> {
     let target = target.trim();
     if target.is_empty() {
@@ -573,7 +566,7 @@ pub fn split_authority(target: &str, default_port: u16) -> Result<(String, u16),
     Ok(split_host_header(target, default_port))
 }
 
-/// `_is_pac_request` (`server.py:648`).
+/// `_is_pac_request` .
 pub fn is_pac_request(target: &[u8]) -> bool {
     let text = String::from_utf8_lossy(target);
     let path = match text.find("://") {

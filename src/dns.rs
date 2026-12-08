@@ -1,14 +1,3 @@
-//! Port of `dnsclient.py` — several encrypted-DNS sources raced together.
-//!
-//! Differences from the Python original, all deliberate and behaviour-neutral:
-//! * the blocking `urllib` calls move to async rustls + a hand-rolled HTTP/1.1
-//!   GET, so the 16-thread pool disappears;
-//! * `asyncio.wait(FIRST_COMPLETED)` becomes a `JoinSet` loop, which is
-//!   cancel-safe in exactly the same way.
-//!
-//! Everything else — the four endpoints, the 0.6 s grace window after the first
-//! answer, the per-`(server, domain)` TTL cache, the dead-server quarantine and
-//! even the duplicated `STATE_TTL` branches — is kept identical.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, OnceLock};
@@ -27,7 +16,6 @@ use crate::config;
 /// How long an idle per-key serialization lock stays in the map (#4).
 const LOCK_TTL: Duration = Duration::from_secs(3600);
 
-/// `dnsclient.py:57`
 pub const DOH_SERVERS: &[(&str, &str)] = &[
     ("doh.pub", "https://doh.pub/dns-query"),
     ("alidns", "https://dns.alidns.com/resolve"),
@@ -61,7 +49,7 @@ fn client_config() -> Result<Arc<rustls::ClientConfig>, DnsError> {
     if let Some(config) = CONFIG.get() {
         return Ok(config.clone());
     }
-    // `ring` (not `aws-lc-rs`) keeps the Windows cross-build free of cmake/nasm.
+ // `ring` (not `aws-lc-rs`) keeps the Windows cross-build free of cmake/nasm.
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let mut roots = rustls::RootCertStore::empty();
     let native = rustls_native_certs::load_native_certs();
@@ -98,15 +86,15 @@ fn split_https_url(url: &str) -> Result<(String, u16, String), DnsError> {
     Ok((host, port, path))
 }
 
-/// `_doh_query` (`dnsclient.py:73`) — JSON API over HTTPS, no proxy.
+/// `_doh_query` — JSON API over HTTPS, no proxy.
 pub async fn doh_query(
     endpoint: &str,
     domain: &str,
     timeout_secs: f64,
 ) -> Result<(Vec<String>, f64), DnsError> {
     let (host, port, path) = split_https_url(endpoint)?;
-    // Python interpolates the domain verbatim; keep that (no percent-encoding)
-    // so the query string matches byte for byte.
+ // interpolates the domain verbatim; keep that (no percent-encoding)
+ // so the query string matches byte for byte.
     let target = format!("{path}?name={domain}&type=A");
     let request = build_get(&host, &target, &format!("gha/{}", config::VERSION));
 
@@ -147,7 +135,7 @@ pub async fn doh_query(
 }
 
 /// Parses the DoH JSON body. Skips non-`A` answers, non-public addresses and
-/// keeps the smallest TTL seen (starting from `DNS_TTL_MIN`, like Python).
+/// keeps the smallest TTL seen (starting from `DNS_TTL_MIN`, like ).
 pub fn parse_doh_payload(body: &[u8]) -> Result<(Vec<String>, f64), DnsError> {
     let payload: Value = serde_json::from_slice(body)
         .map_err(|error| DnsError::Message(format!("响应不是 JSON：{error}")))?;
@@ -186,7 +174,7 @@ pub fn parse_doh_payload(body: &[u8]) -> Result<(Vec<String>, f64), DnsError> {
     Ok((addresses, ttl))
 }
 
-/// `_system_query` (`dnsclient.py:101`) — A records only, public addresses only.
+/// `_system_query` — A records only, public addresses only.
 pub async fn system_query(domain: &str) -> Result<(Vec<String>, f64), DnsError> {
     let infos = tokio::net::lookup_host((domain, 0)).await?;
     let mut addresses = Vec::new();
@@ -252,8 +240,8 @@ pub struct DnsClient {
     timeout: f64,
     lookups: Mutex<LookupCache>,
     state: Mutex<HashMap<String, (bool, Instant)>>,
-    /// Per-key serialization locks, timestamped so stale entries get pruned
-    /// instead of accumulating forever (#4).
+ /// Per-key serialization locks, timestamped so stale entries get pruned
+ /// instead of accumulating forever (#4).
     locks: Mutex<HashMap<LookupKey, LockEntry>>,
 }
 
@@ -295,9 +283,9 @@ impl DnsClient {
         }
     }
 
-    /// `_mark` (`dnsclient.py:123`). Python computes
-    /// `ttl = STATE_TTL if not ok else STATE_TTL`, i.e. both branches are the
-    /// same; kept as-is so quarantine timing matches.
+ /// `_mark` . computes
+ /// `ttl = STATE_TTL if not ok else STATE_TTL`, i.e. both branches are the
+ /// same; kept as-is so quarantine timing matches.
     async fn mark(&self, server: &str, ok: bool) {
         let expires = Instant::now() + Duration::from_secs_f64(config::STATE_TTL);
         self.state
@@ -315,7 +303,7 @@ impl DnsClient {
         }
         let lock = {
             let mut locks = self.locks.lock().await;
-            // Prune stale entries instead of letting the map grow forever (#4).
+ // Prune stale entries instead of letting the map grow forever (#4).
             if locks.len() > 8192 {
                 let now = Instant::now();
                 locks.retain(|_, (_, stamp)| now.duration_since(*stamp) < LOCK_TTL);
@@ -370,8 +358,8 @@ impl DnsClient {
         self.lookups.lock().await.clear();
     }
 
-    /// `DnsClient.resolve` (`dnsclient.py:161`): race every healthy source,
-    /// take the first batch, then allow a 0.6 s grace window for the rest.
+ /// `DnsClient.resolve` : race every healthy source,
+ /// take the first batch, then allow a 0.6 s grace window for the rest.
     pub async fn resolve(self: &Arc<Self>, domain: &str) -> Vec<String> {
         let mut servers = Vec::new();
         for server in self.servers() {
@@ -419,7 +407,7 @@ impl DnsClient {
                         }
                     }
                 }
-                // A failed source is simply skipped; it was already marked dead.
+ // A failed source is simply skipped; it was already marked dead.
                 Ok(Some(Ok((_name, Err(_))))) => {}
                 Ok(Some(Err(_))) => {}
                 Ok(None) => break,
@@ -445,7 +433,6 @@ impl Default for DnsClient {
 // ---- merged from http1.rs: HTTP/1.1 client helpers (DoH only) ----
 
 // Minimal HTTP/1.1 client helpers.
-//
 // Only used for the DoH lookups today (a GET + a bounded body read). The
 // proxy will grow its own byte-level relay on top of the same header parsing
 // rules, so the header/framing model lives here rather than in `dns`.
@@ -552,7 +539,7 @@ pub fn decode_chunked(body: &[u8]) -> Result<Vec<u8>, HttpError> {
         .map_err(|_| HttpError::BadChunk("块长度非法"))?;
         pos = line_end + 2;
         if size == 0 {
-            // Trailer section: read lines until an empty one.
+ // Trailer section: read lines until an empty one.
             loop {
                 let trailer_end =
                     find_crlf(body, pos).ok_or(HttpError::BadChunk("缺少 trailer"))?;
@@ -614,10 +601,9 @@ where
 use std::net::{IpAddr, Ipv4Addr};
 use std::str::FromStr;
 
-/// Approximates CPython's `IPv4Address.is_global` plus the extra
+/// Approximates C`IPv4Address.is_global` plus the extra
 /// `is_multicast` / `is_link_local` guards used by `dnsclient.is_public_ipv4`.
-///
-/// CPython keys off a private-network table; the table below is the practical
+/// Ckeys off a private-network table; the table below is the practical
 /// equivalent for the addresses a public DoH answer can contain. Anything that
 /// is not a globally routable unicast IPv4 is rejected.
 pub fn is_public_ipv4(text: &str) -> bool {
@@ -715,7 +701,7 @@ mod tests {
 
     #[tokio::test]
     async fn system_query_returns_only_public_v4() {
-        // `localhost` resolves to 127.0.0.1, which is filtered out.
+ // `localhost` resolves to 127.0.0.1, which is filtered out.
         let (addresses, ttl) = system_query("localhost").await.expect("query");
         assert!(addresses.is_empty());
         assert_eq!(ttl, 60.0);

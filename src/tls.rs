@@ -1,18 +1,3 @@
-//! Port of `tlsio.py` — connection wrapper plus the two TLS directions.
-//!
-//! The Python original hand-parses the ClientHello record, then replays the
-//! consumed bytes through `ssl.MemoryBIO` (`tlsio.py:9-64`, `65-168`). That
-//! trick is specific to CPython's stdlib and is the single hardest part of the
-//! port, so it is **not** mirrored: `LazyConfigAcceptor` gives the same
-//! "inspect SNI, then choose a certificate" behaviour while owning the byte
-//! plumbing. Two consequences, both strictly improvements:
-//!
-//! * a ClientHello split across several records — which TLS 1.3 with hybrid key
-//!   exchange increasingly produces — no longer makes the connection fail;
-//! * no 16 KB `MAX_HELLO` ceiling to trip over.
-//!
-//! Everything above that layer (relay semantics, timeouts, buffer sizes) is
-//! kept 1:1 with `Conn` / `TlsStream`.
 
 use std::io;
 use std::pin::Pin;
@@ -46,19 +31,18 @@ pub enum ConnError {
 
 pub type Result<T> = std::result::Result<T, ConnError>;
 
-/// `Conn` (`tlsio.py:169`): buffered reads over a possibly-encrypted stream.
-///
+/// `Conn` : buffered reads over a possibly-encrypted stream.
 /// The io is held as `Option` so the tunnel can take ownership of it and split
 /// it into two independently driven halves; every accessor tolerates `None`
 /// (already released or aborted) and degrades to a closed connection.
 pub struct Conn {
     io: Option<Box<dyn Io>>,
     buf: Vec<u8>,
-    /// Reused read buffer (#7): `fill` used to allocate `BUF_SIZE` bytes on
-    /// every call, which on a busy proxy is one allocation per read.
+ /// Reused read buffer (#7): `fill` used to allocate `BUF_SIZE` bytes on
+ /// every call, which on a busy proxy is one allocation per read.
     scratch: Vec<u8>,
-    /// Filled in by the caller: the SNI for a TLS client connection, or the
-    /// upstream host for an outbound one.
+ /// Filled in by the caller: the SNI for a TLS client connection, or the
+ /// upstream host for an outbound one.
     pub host: String,
     pub port: u16,
     pub peer: String,
@@ -88,16 +72,15 @@ impl Conn {
         &self.peer_certs
     }
 
-    /// True while there is buffered data left over from a previous read.
+ /// True while there is buffered data left over from a previous read.
     pub fn has_buffered(&self) -> bool {
         !self.buf.is_empty()
     }
 
-    /// Hands the underlying stream and any buffered bytes to the caller.
-    ///
-    /// Used by the tunnel, which needs to read and write in both directions at
-    /// once. The Python version shares one object across two coroutines; Rust
-    /// needs the halves to be owned, so the buffer is drained first.
+ /// Hands the underlying stream and any buffered bytes to the caller.
+ /// Used by the tunnel, which needs to read and write in both directions at
+ /// once. The version shares one object across two coroutines; Rust
+ /// needs the halves to be owned, so the buffer is drained first.
     pub fn into_parts(mut self) -> (Vec<u8>, Option<Box<dyn Io>>) {
         self.closed = true;
         (std::mem::take(&mut self.buf), self.io.take())
@@ -109,11 +92,11 @@ impl Conn {
             .ok_or_else(|| ConnError::Io(io::Error::new(io::ErrorKind::NotConnected, "已关闭")))
     }
 
-    /// `_fill` (`tlsio.py:188`) — one read into the buffer.
+ /// `_fill` — one read into the buffer.
     async fn fill(&mut self, timeout: Option<Duration>) -> Result<bool> {
-        // Taken out for the duration of the read so the stream borrow and the
-        // buffer borrow do not overlap; capacity is kept, so the buffer is still
-        // reused (#7).
+ // Taken out for the duration of the read so the stream borrow and the
+ // buffer borrow do not overlap; capacity is kept, so the buffer is still
+ // reused (#7).
         let mut scratch = std::mem::take(&mut self.scratch);
         let stream = self.stream()?;
         let read = match timeout {
@@ -140,11 +123,10 @@ impl Conn {
         Ok(true)
     }
 
-    /// `read_until` (`tlsio.py:195`).
-    ///
-    /// Returns the bytes up to and including `sep`. On EOF the remainder is
-    /// returned as-is, which is how the relay notices a truncated head; an EOF
-    /// on an empty buffer is `Closed`.
+ /// `read_until` .
+ /// Returns the bytes up to and including `sep`. On EOF the remainder is
+ /// returned as-is, which is how the relay notices a truncated head; an EOF
+ /// on an empty buffer is `Closed`.
     pub async fn read_until(
         &mut self,
         sep: &[u8],
@@ -180,8 +162,8 @@ impl Conn {
         }
     }
 
-    /// `read_some` (`tlsio.py:218`): serve from the buffer first, so bytes that
-    /// arrived together with a head are not lost.
+ /// `read_some` : serve from the buffer first, so bytes that
+ /// arrived together with a head are not lost.
     pub async fn read_some(&mut self, size: usize, timeout: Option<Duration>) -> Result<Vec<u8>> {
         if !self.buf.is_empty() {
             let take = size.min(self.buf.len());
@@ -204,7 +186,7 @@ impl Conn {
         }
     }
 
-    /// `feed` (`tlsio.py:232`) — push bytes back to the front of the buffer.
+ /// `feed` — push bytes back to the front of the buffer.
     pub fn feed(&mut self, data: &[u8]) {
         if data.is_empty() {
             return;
@@ -239,8 +221,8 @@ impl Conn {
         }
     }
 
-    /// `abort` (`tlsio.py:256`) — drop the socket without a TLS shutdown, used
-    /// when a tunnel is torn down mid-flight.
+ /// `abort` — drop the socket without a TLS shutdown, used
+ /// when a tunnel is torn down mid-flight.
     pub fn abort(&mut self) {
         self.closed = true;
         self.io = None;
@@ -257,7 +239,6 @@ fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 }
 
 /// A stream that yields buffered bytes before touching the socket.
-///
 /// Needed because the ClientHello sniff already consumed the first bytes: the
 /// TLS acceptor has to see them again.
 pub struct Prefixed<S> {
@@ -319,9 +300,8 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for Prefixed<S> {
 }
 
 /// Does this prefix look like a TLS handshake record?
-///
 /// `None` means "not enough bytes yet". This replaces `parse_client_hello`'s
-/// magic-byte check (`tlsio.py:12`); `0x16` is the handshake content type and
+/// magic-byte check ; `0x16` is the handshake content type and
 /// `0x03` the first byte of every TLS version we care about.
 pub fn sniff_tls(prefix: &[u8]) -> Option<bool> {
     if prefix.len() < 2 {
@@ -380,9 +360,9 @@ pub async fn connect(
         .peer_addr()
         .map(|address| address.to_string())
         .unwrap_or_else(|_| "?".to_string());
-    // No SNI supplied (github.com and api.github.com deliberately send none):
-    // rustls still needs a name, and the verify layer ignores name mismatches,
-    // so the connection's own host is the closest truthful value.
+ // No SNI supplied (github.com and api.github.com deliberately send none):
+ // rustls still needs a name, and the verify layer ignores name mismatches,
+ // so the connection's own host is the closest truthful value.
     let name = server_name.unwrap_or(host);
     let server_name = ServerName::try_from(name)
         .map_err(|_| ConnError::Io(io::Error::new(io::ErrorKind::InvalidInput, "域名不可用")))?
@@ -448,7 +428,7 @@ mod tests {
         let (mut client, server) = tokio::io::duplex(4096);
         client.write_all(&vec![b'a'; 512]).await.unwrap();
         let mut conn = Conn::new(server, "test");
-        // No separator will ever arrive, and the buffer outgrows the limit.
+ // No separator will ever arrive, and the buffer outgrows the limit.
         let error = conn
             .read_until(b"\r\n\r\n", 256, None)
             .await

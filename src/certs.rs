@@ -1,18 +1,3 @@
-//! Port of `certs.py` — root CA, per-name leaf certificates, trust install.
-//!
-//! The Python original shells out to `openssl` for every issuance (`certs.py`
-//! runs one process for the CA and two per leaf, ~20 leaves at start-up). Here
-//! everything is done in-process with `rcgen`, which is both faster and removes
-//! the `find_openssl()` path probing entirely.
-//!
-//! Compatibility contract with the Python version (same `cacert/` directory):
-//!
-//! * Files keep their names: `cacert/ghx.crt`, `cacert/ghx.key`,
-//!   `cacert/leaf/<safe-name>.crt|.key`.
-//! * An **existing** CA written by openssl is read back and reused, so a user
-//!   upgrading from the Python build keeps the root certificate they already
-//!   trusted. That CA is RSA; `rcgen` signs with it through `ring`.
-//! * Leaf renewal keeps the 300-day mtime rule.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -59,9 +44,9 @@ struct Ca {
 
 impl Ca {
     fn issuer(&self) -> Issuer<'_, &KeyPair> {
-        // `Issuer::from_ca_cert_pem` re-reads the parsed extensions (key usage,
-        // key id method, subject). Cheap next to the signature itself, and it
-        // keeps `Ca` free of a self-referential borrow.
+ // `Issuer::from_ca_cert_pem` re-reads the parsed extensions (key usage,
+ // key id method, subject). Cheap next to the signature itself, and it
+ // keeps `Ca` free of a self-referential borrow.
         Issuer::from_ca_cert_pem(&self.cert_pem, &self.key)
             .expect("CA PEM was validated when it was loaded")
     }
@@ -77,10 +62,10 @@ pub struct CertService {
 
 impl CertService {
     pub fn new() -> Self {
-        // rustls needs a process-wide provider before any config is built; the
-        // second call (a second service in tests) is a harmless no-op. The
-        // `ring` backend is chosen deliberately: `aws-lc-rs` needs cmake+nasm,
-        // which the WSL cross-compile host does not have.
+ // rustls needs a process-wide provider before any config is built; the
+ // second call (a second service in tests) is a harmless no-op. The
+ // `ring` backend is chosen deliberately: `aws-lc-rs` needs cmake+nasm,
+ // which the WSL cross-compile host does not have.
         #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
         Self {
@@ -92,12 +77,11 @@ impl CertService {
         }
     }
 
-    /// `ensure_ca` (`certs.py:106`): true when a new root was created.
-    ///
-    /// A CA key that exists but cannot be parsed is moved aside and replaced,
-    /// because the alternative — failing every start-up — leaves the user with
-    /// no way back into the app. The new root is installed right after this in
-    /// `Engine::start`, so the trust store converges again.
+ /// `ensure_ca` : true when a new root was created.
+ /// A CA key that exists but cannot be parsed is moved aside and replaced,
+ /// because the alternative — failing every start-up — leaves the user with
+ /// no way back into the app. The new root is installed right after this in
+ /// `Engine::start`, so the trust store converges again.
     pub fn ensure_ca(&self) -> Result<bool> {
         std::fs::create_dir_all(config::ca_dir())?;
         std::fs::create_dir_all(config::leaf_dir())?;
@@ -116,7 +100,7 @@ impl CertService {
                 let backup = PathBuf::from(format!("{}.bad-{stamp}", path.display()));
                 let _ = std::fs::rename(path, backup);
             }
-            // Leaves were signed by the old root and are useless now.
+ // Leaves were signed by the old root and are useless now.
             let _ = std::fs::remove_dir_all(config::leaf_dir());
             std::fs::create_dir_all(config::leaf_dir())?;
         }
@@ -160,7 +144,7 @@ impl CertService {
         let key_pem = std::fs::read_to_string(key_path)?;
         let key = KeyPair::from_pem(&key_pem)
             .map_err(|error| CertError::BadCaKey(error.to_string()))?;
-        // Fail early if the extensions cannot be recovered.
+ // Fail early if the extensions cannot be recovered.
         Issuer::from_ca_cert_pem(&cert_pem, &key)
             .map_err(|error| CertError::BadCaKey(error.to_string()))?;
         let cert_der = pem_to_der(&cert_pem).ok_or_else(|| {
@@ -179,7 +163,7 @@ impl CertService {
         self.load_ca(&config::ca_cert_file(), &config::ca_key_file())
     }
 
-    /// `thumbprint` (`certs.py:155`): SHA-1 of the DER body, upper-case hex.
+ /// `thumbprint` : SHA-1 of the DER body, upper-case hex.
     pub fn thumbprint(&self) -> String {
         self.thumbprint
             .get_or_init(|| {
@@ -195,9 +179,9 @@ impl CertService {
             .clone()
     }
 
-    /// `install_trust` (`certs.py:132`): try the per-user store, then the
-    /// machine store. Both attempts are made so a machine-scope success is not
-    /// lost when the user store is read-only.
+ /// `install_trust` : try the per-user store, then the
+ /// machine store. Both attempts are made so a machine-scope success is not
+ /// lost when the user store is read-only.
     pub fn install_trust(&self) -> bool {
         let cert = config::ca_cert_file();
         if !cert.is_file() {
@@ -232,7 +216,7 @@ impl CertService {
         }
     }
 
-    /// `_pick_name` (`certs.py:218`).
+ /// `_pick_name` .
     pub fn pick_name(domain: &str) -> String {
         let domain = domain.trim().trim_end_matches('.').to_ascii_lowercase();
         if domain.is_empty() {
@@ -253,7 +237,7 @@ impl CertService {
         FALLBACK_NAME.to_string()
     }
 
-    /// `_ensure_leaf` (`certs.py:162`) — reuse an existing pair for 300 days.
+ /// `_ensure_leaf` — reuse an existing pair for 300 days.
     pub fn ensure_leaf(&self, name: &str) -> Result<Arc<CertifiedKey>> {
         if let Some(cached) = self.leaves.lock().expect("leaf lock").get(name) {
             return Ok(Arc::clone(cached));
@@ -271,7 +255,7 @@ impl CertService {
         let certified = if crt.is_file() && key.is_file() && fresh(&crt) && fresh(&key) {
             match load_certified(&crt, &key) {
                 Ok(certified) => certified,
-                // A half-written pair from a previous crash: re-issue.
+ // A half-written pair from a previous crash: re-issue.
                 Err(_) => self.issue_leaf(name, &crt, &key)?,
             }
         } else {
@@ -290,8 +274,8 @@ impl CertService {
         let leaf_key =
             KeyPair::generate().map_err(|error| CertError::Generate(error.to_string()))?;
         let mut names: Vec<String> = if name == FALLBACK_NAME {
-            // One certificate for every host we take over, so a stray SNI never
-            // pays for an issuance.
+ // One certificate for every host we take over, so a stray SNI never
+ // pays for an issuance.
             let mut list: Vec<String> = config::HOSTS_DOMAINS
                 .iter()
                 .chain(config::WILDCARD_DOMAINS.iter())
@@ -306,7 +290,7 @@ impl CertService {
             }
             list
         };
-        // Always present, matching the `,IP:127.0.0.1,DNS:localhost` suffix.
+ // Always present, matching the `,IP:127.0.0.1,DNS:localhost` suffix.
         names.dedup();
         names.push("127.0.0.1".to_string());
         names.push("localhost".to_string());
@@ -346,7 +330,7 @@ impl CertService {
         Ok(CertifiedKey::new(chain, signing))
     }
 
-    /// `context_for` (`certs.py:227`) — the server config for one leaf name.
+ /// `context_for` — the server config for one leaf name.
     pub fn server_config(&self, name: &str) -> Result<Arc<ServerConfig>> {
         if let Some(cached) = self.servers.lock().expect("server lock").get(name) {
             return Ok(Arc::clone(cached));
@@ -364,14 +348,14 @@ impl CertService {
         Ok(config)
     }
 
-    /// `server_context` (`certs.py:259`): the fallback config used when the
-    /// ClientHello carries no SNI or an unknown one.
+ /// `server_context` : the fallback config used when the
+ /// ClientHello carries no SNI or an unknown one.
     pub fn fallback_config(&self) -> Result<Arc<ServerConfig>> {
         self.server_config(FALLBACK_NAME)
     }
 
-    /// The config for one SNI, falling back to `gha-local` exactly like the
-    /// Python `on_sni` callback.
+ /// The config for one SNI, falling back to `gha-local` exactly like the
+ /// `on_sni` callback.
     pub fn config_for_sni(&self, sni: Option<&str>) -> Arc<ServerConfig> {
         let name = sni.map(CertService::pick_name).unwrap_or_default();
         let name = if name.is_empty() {
@@ -387,11 +371,10 @@ impl CertService {
         }
     }
 
-    /// `prewarm` (`certs.py:240`): issue every leaf the fallback covers.
-    ///
-    /// With openssl this needed a 6-thread pool; in-process issuance is
-    /// sub-millisecond, so it runs serially and the caller decides whether to
-    /// put it on a blocking thread.
+ /// `prewarm` : issue every leaf the fallback covers.
+ /// With openssl this needed a 6-thread pool; in-process issuance is
+ /// sub-millisecond, so it runs serially and the caller decides whether to
+ /// put it on a blocking thread.
     pub fn prewarm(&self) -> Result<()> {
         let mut names: Vec<String> = config::HOSTS_DOMAINS
             .iter()
@@ -404,26 +387,25 @@ impl CertService {
             if !seen.insert(name.clone()) {
                 continue;
             }
-            // One bad name must not abort the whole warm-up.
+ // One bad name must not abort the whole warm-up.
             let _ = self.ensure_leaf(&name);
         }
         Ok(())
     }
 
-    /// `client_context` (`certs.py:283`): chain verification against the system
-    /// root store, **host name deliberately not checked** — the name policy is
-    /// applied per domain in `proxy::verify_peer`, exactly as in Python.
+ /// `client_context` : chain verification against the system
+ /// root store, **host name deliberately not checked** — the name policy is
+ /// applied per domain in `proxy::verify_peer`, exactly as in 
     pub fn client_config(&self) -> Result<Arc<ClientConfig>> {
         self.client_config_with(true)
     }
 
-    /// Same config, with control over whether the SNI extension is sent.
-    ///
-    /// `github.com` and `api.github.com` are configured with `tls_sni = false`
-    /// (`config.py:224`), i.e. Python passes `server_hostname=None` and the
-    /// handshake carries no SNI at all. rustls always sends SNI for a DNS name,
-    /// so the only way to keep that behaviour is `enable_sni = false`, which is
-    /// a per-config flag — hence the two cached configs.
+ /// Same config, with control over whether the SNI extension is sent.
+ /// `github.com` and `api.github.com` are configured with `tls_sni = false`
+ /// , i.e. passes `server_hostname=None` and the
+ /// handshake carries no SNI at all. rustls always sends SNI for a DNS name,
+ /// so the only way to keep that behaviour is `enable_sni = false`, which is
+ /// a per-config flag — hence the two cached configs.
     pub fn client_config_with(&self, enable_sni: bool) -> Result<Arc<ClientConfig>> {
         if let Some(config) = self
             .clients
@@ -453,8 +435,8 @@ impl CertService {
             .with_custom_certificate_verifier(verifier)
             .with_no_client_auth();
         config.enable_sni = enable_sni;
-        // No ALPN on purpose: advertising h2 would make upstream switch
-        // protocols and the HTTP/1.1 relay would stop making sense.
+ // No ALPN on purpose: advertising h2 would make upstream switch
+ // protocols and the HTTP/1.1 relay would stop making sense.
         let config = Arc::new(config);
         self.clients
             .lock()
@@ -501,7 +483,6 @@ impl rustls::server::ResolvesServerCert for NullResolver {
 }
 
 /// `check_hostname=False, verify_mode=CERT_REQUIRED`, in rustls terms.
-///
 /// `WebPkiServerVerifier` reports `NotValidForName` *after* it has built and
 /// validated the chain, so swallowing exactly that error gives us "chain must
 /// be valid, name may not match" without re-implementing path validation.
@@ -530,7 +511,7 @@ impl rustls::client::danger::ServerCertVerifier for LenientVerifier {
             .verify_server_cert(end_entity, intermediates, server_name, ocsp_response, now)
         {
             Ok(verified) => Ok(verified),
-            // Name mismatch only: the chain itself was accepted.
+ // Name mismatch only: the chain itself was accepted.
             Err(rustls::Error::InvalidCertificate(
                 rustls::CertificateError::NotValidForName,
             )) => Ok(ServerCertVerified::assertion()),
@@ -561,7 +542,7 @@ impl rustls::client::danger::ServerCertVerifier for LenientVerifier {
     }
 }
 
-/// `cert_names` (`certs.py:292`) — every DNS name and IP in the peer cert.
+/// `cert_names` — every DNS name and IP in the peer cert.
 pub fn cert_names(cert: &CertificateDer<'_>) -> Vec<String> {
     let Ok((_, parsed)) = x509_parser::parse_x509_certificate(cert.as_ref()) else {
         return Vec::new();
@@ -588,7 +569,7 @@ pub fn cert_names(cert: &CertificateDer<'_>) -> Vec<String> {
     names
 }
 
-/// `name_matches` (`certs.py:304`): exact, or `*.` with an equal label count.
+/// `name_matches` : exact, or `*.` with an equal label count.
 pub fn name_matches(names: &[String], domain: &str) -> bool {
     let domain = domain.trim_end_matches('.').to_ascii_lowercase();
     for name in names {
@@ -604,7 +585,7 @@ pub fn name_matches(names: &[String], domain: &str) -> bool {
     false
 }
 
-/// `_safe_name` (`certs.py:93`).
+/// `_safe_name` .
 pub fn safe_name(domain: &str) -> String {
     let name = domain.trim_matches('.').to_ascii_lowercase().replace("*.", "wildcard.");
     let filtered: String = name
@@ -628,8 +609,8 @@ fn load_certified(crt_path: &Path, key_path: &Path) -> Result<CertifiedKey> {
     let cert_pem = std::fs::read_to_string(crt_path)?;
     let key_pem = std::fs::read_to_string(key_path)?;
     let leaf = pem_to_der(&cert_pem).ok_or_else(|| CertError::Generate("叶证书不是 PEM".into()))?;
-    // The issued leaf is followed by the CA in the chain we hand to rustls; the
-    // file on disk holds only the leaf, so append the root when it is present.
+ // The issued leaf is followed by the CA in the chain we hand to rustls; the
+ // file on disk holds only the leaf, so append the root when it is present.
     let mut chain = vec![leaf];
     if let Ok(ca_pem) = std::fs::read_to_string(config::ca_cert_file()) {
         if let Some(ca_der) = pem_to_der(&ca_pem) {
@@ -650,15 +631,15 @@ pub fn load_signing_key(pem: &str) -> Result<Arc<dyn rustls::sign::SigningKey>> 
 }
 
 pub fn pem_to_der(pem: &str) -> Option<CertificateDer<'static>> {
-    // The iterator borrows `cursor`, so it must be a named binding: an unnamed
-    // temporary would be dropped after `cursor`, which the borrow checker rejects.
+ // The iterator borrows `cursor`, so it must be a named binding: an unnamed
+ // temporary would be dropped after `cursor`, which the borrow checker rejects.
     let mut cursor = pem.as_bytes();
     let mut blocks = rustls_pemfile::certs(&mut cursor);
     blocks.next()?.ok()
 }
 
 fn window_start() -> time::OffsetDateTime {
-    // One hour of back-dating absorbs clock skew between peers.
+ // One hour of back-dating absorbs clock skew between peers.
     time::OffsetDateTime::now_utc() - time::Duration::hours(1)
 }
 
@@ -695,10 +676,10 @@ mod tests {
             "*.github.com",
             "one label deep is covered by the wildcard"
         );
-        // `a.b.github.com` still maps to `*.github.com`: `pick_name` takes the
-        // first wildcard it finds walking right-to-left, exactly like Python.
-        // (The cert itself only matches one extra label, so such an SNI is
-        // served but rejected by the client's name check — unchanged.)
+ // `a.b.github.com` still maps to `*.github.com`: `pick_name` takes the
+ // first wildcard it finds walking right-to-left, exactly like 
+ // (The cert itself only matches one extra label, so such an SNI is
+ // served but rejected by the client's name check — unchanged.)
         assert_eq!(CertService::pick_name("a.b.github.com"), "*.github.com");
         assert_eq!(
             CertService::pick_name("avatars.githubusercontent.com"),
@@ -712,14 +693,14 @@ mod tests {
         assert_eq!(safe_name("github.com"), "github.com");
         assert_eq!(safe_name("*.github.com"), "wildcard.github.com");
         assert_eq!(safe_name("bad/../../etc"), "bad_.._.._etc");
-        // "/" survives as "_" — Python's `re.sub` does the same, and the
-        // fallback name only kicks in when nothing is left at all.
+ // "/" survives as "_" — `re.sub` does the same, and the
+ // fallback name only kicks in when nothing is left at all.
         assert_eq!(safe_name("./"), "_");
         assert_eq!(safe_name("."), FALLBACK_NAME);
     }
 
     #[test]
-    fn name_matching_follows_the_python_rules() {
+    fn name_matching_follows() {
         let names = vec!["github.com".to_string(), "*.github.io".to_string()];
         assert!(name_matches(&names, "github.com"));
         assert!(name_matches(&names, "GITHUB.com."));
@@ -731,14 +712,14 @@ mod tests {
 
     #[test]
     fn wildcard_matching_counts_labels() {
-        // `*.github.io` has one dot; `user.github.io` has two -> covered.
+ // `*.github.io` has one dot; `user.github.io` has two -> covered.
         assert!(name_matches(&["*.github.io".into()], "user.github.io"));
-        // `*.co.uk` has two dots; `a.b.co.uk` has three -> not covered.
+ // `*.co.uk` has two dots; `a.b.co.uk` has three -> not covered.
         assert!(!name_matches(&["*.co.uk".into()], "a.b.co.uk"));
     }
 
-    // The tests below touch `GHX_HOME`, which is process-wide state, so they
-    // take a lock and restore the variable afterwards.
+ // The tests below touch `GHX_HOME`, which is process-wide state, so they
+ // take a lock and restore the variable afterwards.
     static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     fn sandbox(tag: &str) -> PathBuf {
@@ -756,10 +737,10 @@ mod tests {
         dir
     }
 
-    /// A CA written by the Python build is RSA + openssl. Reusing it is what
-    /// keeps an existing install's trusted root valid after the upgrade.
-    const PYTHON_RSA_CA_CERT: &str = include_str!("../tests/fixtures/rsa-ca.crt");
-    const PYTHON_RSA_CA_KEY: &str = include_str!("../tests/fixtures/rsa-ca.key");
+ /// A CA written by the build is RSA + openssl. Reusing it is what
+ /// keeps an existing install's trusted root valid after the upgrade.
+    const RSA_CA_CERT: &str = include_str!("../tests/fixtures/rsa-ca.crt");
+    const RSA_CA_KEY: &str = include_str!("../tests/fixtures/rsa-ca.key");
 
     #[test]
     fn ca_is_created_once_then_reused() {
@@ -780,7 +761,7 @@ mod tests {
         assert!(names.contains(&"github.com".to_string()));
         assert!(names.contains(&"localhost".to_string()));
 
-        // A fresh service must read the same files back, not re-issue.
+ // A fresh service must read the same files back, not re-issue.
         let reopened = CertService::new();
         assert!(!reopened.ensure_ca().expect("reload ca"));
         let again = reopened.ensure_leaf("github.com").expect("reload leaf");
@@ -807,23 +788,23 @@ mod tests {
     }
 
     #[test]
-    fn existing_python_ca_is_reused() {
+    fn existing() {
         let _guard = ENV_LOCK.lock().unwrap();
         let _dir = sandbox("rsa");
         std::fs::create_dir_all(config::ca_dir()).unwrap();
         std::fs::create_dir_all(config::leaf_dir()).unwrap();
-        std::fs::write(config::ca_cert_file(), PYTHON_RSA_CA_CERT).unwrap();
-        std::fs::write(config::ca_key_file(), PYTHON_RSA_CA_KEY).unwrap();
+        std::fs::write(config::ca_cert_file(), RSA_CA_CERT).unwrap();
+        std::fs::write(config::ca_key_file(), RSA_CA_KEY).unwrap();
 
         let service = CertService::new();
         assert!(
-            !service.ensure_ca().expect("reuse python ca"),
+            !service.ensure_ca().expect("reuse existing ca"),
             "an existing root must never be regenerated"
         );
         let leaf = service.ensure_leaf("api.github.com").expect("issue from rsa ca");
         assert_eq!(leaf.cert.len(), 2);
-        // The chain's second entry is the untouched Python root.
-        let expected = pem_to_der(PYTHON_RSA_CA_CERT).expect("parse fixture");
+ // The chain's second entry is the untouched root.
+        let expected = pem_to_der(RSA_CA_CERT).expect("parse fixture");
         assert_eq!(leaf.cert[1].as_ref(), expected.as_ref());
         std::env::remove_var("GHX_HOME");
     }

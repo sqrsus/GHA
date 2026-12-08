@@ -1,12 +1,5 @@
-//! Port of `server.py` — the five-listener GitHub accelerator.
-//!
-//! Split (#10) out of the former single 1700-line `proxy.rs` into:
-//! * [`message`] — request/response parsing, framing, helpers;
-//! * this module — the listener set, dispatch, per-connection handlers and
-//!   the relay half (reverse proxying, body relay, CONNECT tunnel).
-mod message;
 
-pub use message::{is_pac_request, split_authority, ProxyError, Request, Response};
+pub use crate::message::{is_pac_request, split_authority, ProxyError, Request, Response};
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -20,7 +13,7 @@ use tokio::time::timeout;
 use crate::certs::CertService;
 use crate::config::{self, DomainSet};
 use crate::logging::LogFn;
-use crate::proxy::message::{
+use crate::message::{
     error_response, response_keep_alive, split_crlf, Stats, CRLF, HEAD_END, MAX_HELLO,
 };
 use crate::resolver::DomainResolver;
@@ -48,7 +41,7 @@ pub struct GhxServer {
 }
 
 impl GhxServer {
-    /// `GhxServer.__init__` (`server.py:199`).
+ /// `GhxServer.__init__` .
     pub fn new(
         resolver: Arc<DomainResolver>,
         certs: Arc<CertService>,
@@ -85,17 +78,16 @@ impl GhxServer {
             .unwrap_or(0)
     }
 
-    /// `start` (`server.py:216`): pick every port up front, bind all five, and
-    /// only then start accepting.
-    ///
-    /// `strict` refuses to fall back to a higher HTTPS port. That is the
-    /// hosts-file mode: the hosts entries carry no port, so a browser would
-    /// still dial 443 and nothing would answer. In PAC mode the port is
-    /// advertised, so falling back is fine.
+ /// `start` : pick every port up front, bind all five, and
+ /// only then start accepting.
+ /// `strict` refuses to fall back to a higher HTTPS port. That is the
+ /// hosts-file mode: the hosts entries carry no port, so a browser would
+ /// still dial 443 and nothing would answer. In PAC mode the port is
+ /// advertised, so falling back is fine.
     pub async fn start(self: &Arc<Self>, strict: bool) -> Result<BTreeMap<String, u16>, String> {
-        // Bind each port for real as it is chosen (#5): the socket stays owned
-        // by the returned listener, so nothing can steal the port between the
-        // probe and the bind.
+ // Bind each port for real as it is chosen (#5): the socket stays owned
+ // by the returned listener, so nothing can steal the port between the
+ // probe and the bind.
         let (https_listener, https_port) =
             config::bind_port(config::HTTPS_PORT_BASE, &[], self.host.as_str()).await?;
         if strict && https_port != config::HTTPS_PORT_BASE {
@@ -154,8 +146,8 @@ impl GhxServer {
                         if me.closing.load(Ordering::SeqCst) {
                             return;
                         }
-                        // A transient accept error (EMFILE, ECONNABORTED) must
-                        // not kill the listener.
+ // A transient accept error (EMFILE, ECONNABORTED) must
+ // not kill the listener.
                         tokio::time::sleep(Duration::from_millis(20)).await;
                     }
                 }
@@ -172,9 +164,9 @@ impl GhxServer {
         tasks.push(handle);
     }
 
-    /// `stop` (`server.py:259`): stop accepting, then abort every live
-    /// connection. Aborting the task drops the socket, which is what the Python
-    /// version's `conn.abort()` achieves.
+ /// `stop` : stop accepting, then abort every live
+ /// connection. Aborting the task drops the socket, which is what the 
+ /// version's `conn.abort` achieves.
     pub async fn stop(&self) {
         self.closing.store(true, Ordering::SeqCst);
         let tasks: Vec<JoinHandle<()>> = self.tasks.lock().expect("task lock").drain(..).collect();
@@ -193,7 +185,7 @@ impl GhxServer {
         }
     }
 
-    /// `_handle_https` (`server.py:274`).
+ /// `_handle_https` .
     async fn handle_https(&self, mut stream: TcpStream) {
         let peer = peer_of(&stream);
         let mut prefix: Vec<u8> = Vec::new();
@@ -217,8 +209,8 @@ impl GhxServer {
                     }
                 }
                 Some(false) => {
-                    // Plain HTTP arriving on 443: the Python version falls
-                    // through to the reverse proxy in http mode.
+ // Plain HTTP arriving on 443: the version falls
+ // through to the reverse proxy in http mode.
                     let mut conn = Conn::new(stream, peer);
                     conn.feed(&prefix);
                     self.reverse_http(conn, "http", 80, None).await;
@@ -238,14 +230,14 @@ impl GhxServer {
         }
     }
 
-    /// `_handle_http` (`server.py:313`).
+ /// `_handle_http` .
     async fn handle_http(&self, stream: TcpStream) {
         let peer = peer_of(&stream);
         let conn = Conn::new(stream, peer);
         self.reverse_http(conn, "http", 80, None).await;
     }
 
-    /// `_handle_proxy` (`server.py:324`).
+ /// `_handle_proxy` .
     async fn handle_proxy(&self, stream: TcpStream) {
         let peer = peer_of(&stream);
         let mut conn = Conn::new(stream, peer);
@@ -286,7 +278,7 @@ impl GhxServer {
         self.reverse_http(conn, "http", 80, Some(head)).await;
     }
 
-    /// `_handle_git` / `_handle_ssh` (`server.py:352`).
+ /// `_handle_git` / `_handle_ssh` .
     async fn handle_git(&self, stream: TcpStream) {
         self.raw_reverse(stream, "github.com", 9418).await;
     }
@@ -352,13 +344,13 @@ impl GhxServer {
             }
             self.stats.add_request();
 
-            // Body framing is resolved here, before `open_upstream` and before
-            // a single byte reaches the upstream. A conflicting
-            // `Transfer-Encoding`/`Content-Length`, an encoding we cannot
-            // decode, or a malformed length is a client error we can still
-            // answer with a 400; checking it inside the body relay meant the
-            // request head had already gone out, so the upstream saw half a
-            // request followed by an abort.
+ // Body framing is resolved here, before `open_upstream` and before
+ // a single byte reaches the upstream. A conflicting
+ // `Transfer-Encoding`/`Content-Length`, an encoding we cannot
+ // decode, or a malformed length is a client error we can still
+ // answer with a 400; checking it inside the body relay meant the
+ // request head had already gone out, so the upstream saw half a
+ // request followed by an abort.
             let framing = match request.body_framing() {
                 Ok(framing) => framing,
                 Err(error) => {
@@ -415,8 +407,8 @@ impl GhxServer {
                 }
             };
             if response.as_ref().is_some_and(|item| item.status == 101) {
-                // Protocol switch: the raw head already went out verbatim, and
-                // from here the two sides are one byte pipe.
+ // Protocol switch: the raw head already went out verbatim, and
+ // from here the two sides are one byte pipe.
                 if let Some(upstream) = upstream.take() {
                     self.pump(client, upstream).await;
                 }
@@ -438,7 +430,7 @@ impl GhxServer {
         }
     }
 
-    /// `_open_upstream` (`server.py:425`).
+ /// `_open_upstream` .
     async fn open_upstream(&self, host: &str, scheme: &str, port: u16) -> Result<Conn, ProxyError> {
         let port = if port == 0 {
             if scheme == "https" {
@@ -502,9 +494,9 @@ impl GhxServer {
         Err(ProxyError::new(502, format!("无法连接 {host}（{detail}）")))
     }
 
-    /// `_verify_peer` (`server.py:461`): IP literals are exempt; a chain with no
-    /// names at all is a failure; a name mismatch is tolerated only when the
-    /// domain policy says so.
+ /// `_verify_peer` : IP literals are exempt; a chain with no
+ /// names at all is a failure; a name mismatch is tolerated only when the
+ /// domain policy says so.
     fn verify_peer(
         &self,
         conn: &Conn,
@@ -530,10 +522,9 @@ impl GhxServer {
         Err(ProxyError::new(502, format!("{host} 的证书与域名不符")))
     }
 
-    /// `_relay_request_body` (`server.py:474`).
-    ///
-    /// `framing` arrives already validated by the caller, which is what lets a
-    /// malformed body produce a 400 before the upstream is involved.
+ /// `_relay_request_body` .
+ /// `framing` arrives already validated by the caller, which is what lets a
+ /// malformed body produce a 400 before the upstream is involved.
     async fn relay_request_body(
         &self,
         client: &mut Conn,
@@ -549,11 +540,10 @@ impl GhxServer {
         }
     }
 
-    /// `_relay_response` (`server.py:480`).
-    ///
-    /// Informational responses are forwarded raw and uncounted; `101` is
-    /// forwarded verbatim (hop headers included, because `Upgrade` is the
-    /// point) and ends the HTTP phase.
+ /// `_relay_response` .
+ /// Informational responses are forwarded raw and uncounted; `101` is
+ /// forwarded verbatim (hop headers included, because `Upgrade` is the
+ /// point) and ends the HTTP phase.
     async fn relay_response(
         &self,
         client: &mut Conn,
@@ -617,7 +607,7 @@ impl GhxServer {
         }
     }
 
-    /// `_relay_exact` (`server.py:511`).
+ /// `_relay_exact` .
     async fn relay_exact(
         &self,
         src: &mut Conn,
@@ -639,8 +629,8 @@ impl GhxServer {
         Ok(())
     }
 
-    /// `_relay_chunked` (`server.py:520`): the chunk framing itself is relayed;
-    /// only the length line is interpreted, to know where a chunk ends.
+ /// `_relay_chunked` : the chunk framing itself is relayed;
+ /// only the length line is interpreted, to know where a chunk ends.
     async fn relay_chunked(
         &self,
         src: &mut Conn,
@@ -673,7 +663,7 @@ impl GhxServer {
         }
     }
 
-    /// `_relay_eof` (`server.py:539`).
+ /// `_relay_eof` .
     async fn relay_eof(&self, src: &mut Conn, dst: &mut Conn) -> Result<(), ConnError> {
         let idle = Some(Duration::from_secs_f64(config::CLIENT_IDLE_TIMEOUT));
         loop {
@@ -686,7 +676,7 @@ impl GhxServer {
         }
     }
 
-    /// `_tunnel` (`server.py:551`): CONNECT.
+ /// `_tunnel` : CONNECT.
     pub(crate) async fn tunnel(&self, mut client: Conn, host: &str, port: u16) {
         let mut errors: Vec<String> = Vec::new();
         let mut upstream: Option<Conn> = None;
@@ -731,7 +721,7 @@ impl GhxServer {
         self.pump(client, upstream).await;
     }
 
-    /// `_raw_reverse` (`server.py:576`) — the git:// and ssh listeners.
+ /// `_raw_reverse` — the git:// and ssh listeners.
     pub(crate) async fn raw_reverse(&self, stream: TcpStream, host: &str, port: u16) {
         let peer = peer_of(&stream);
         let client = Conn::new(stream, peer);
@@ -755,7 +745,7 @@ impl GhxServer {
         self.pump(client, upstream).await;
     }
 
-    /// `_pump` (`server.py:601`): both directions until one side ends.
+ /// `_pump` : both directions until one side ends.
     async fn pump(&self, client: Conn, upstream: Conn) {
         let (client_left, client_io) = client.into_parts();
         let (upstream_left, upstream_io) = upstream.into_parts();
@@ -765,7 +755,7 @@ impl GhxServer {
         let (mut client_read, mut client_write) = tokio::io::split(client_io);
         let (mut upstream_read, mut upstream_write) = tokio::io::split(upstream_io);
 
-        // Bytes already buffered belong to the other side and go first.
+ // Bytes already buffered belong to the other side and go first.
         if !client_left.is_empty() {
             self.stats.add_bytes(client_left.len(), true);
             let _ = upstream_write.write_all(&client_left).await;
@@ -792,10 +782,10 @@ impl GhxServer {
         tokio::join!(upload, download);
     }
 
-    /// `pac_text` (`server.py:620`).
+ /// `pac_text` .
     pub fn pac_text(&self) -> String {
-        // `self.ports.get('proxy', config.PROXY_PORT_BASE)`: before the server
-        // is up the script still names the default port rather than port 0.
+ // `self.ports.get('proxy', config.PROXY_PORT_BASE)`: before the server
+ // is up the script still names the default port rather than port 0.
         let configured = self.port("proxy");
         let port = if configured == 0 {
             config::PROXY_PORT_BASE
@@ -814,7 +804,7 @@ impl GhxServer {
         out
     }
 
-    /// `_serve_pac` (`server.py:636`).
+ /// `_serve_pac` .
     pub(crate) async fn serve_pac(&self, conn: &mut Conn) {
         let body = self.pac_text().into_bytes();
         let head = format!(
@@ -855,7 +845,7 @@ where
             break;
         }
     }
-    // Shutting the write half down closes the socket, which unblocks the peer.
+ // Shutting the write half down closes the socket, which unblocks the peer.
     let _ = dst.shutdown().await;
 }
 
@@ -869,7 +859,7 @@ pub(crate) fn peer_of(stream: &TcpStream) -> String {
 #[cfg(test)]
 mod tests {
     use crate::config::DomainSet;
-    use crate::proxy::message::{
+    use crate::message::{
         error_response, is_pac_request, split_authority, Request, Response,
     };
     use crate::proxy::GhxServer;
@@ -953,8 +943,8 @@ mod tests {
 
     #[test]
     fn transfer_encoding_with_content_length_is_rejected() {
-        // Smuggling vector: the proxy and the upstream would read different
-        // body lengths.
+ // Smuggling vector: the proxy and the upstream would read different
+ // body lengths.
         let raw = b"POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\nContent-Length: 9\r\n\r\n";
         let error = Request::parse(raw, "http", 80)
             .unwrap()
@@ -963,7 +953,7 @@ mod tests {
         assert_eq!(error.status, 400);
         assert!(error.message.contains("Transfer-Encoding"));
 
-        // A Transfer-Encoding this proxy cannot decode is rejected too.
+ // A Transfer-Encoding this proxy cannot decode is rejected too.
         let raw = b"POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: gzip\r\n\r\n";
         assert!(Request::parse(raw, "http", 80)
             .unwrap()
@@ -973,7 +963,7 @@ mod tests {
 
     #[test]
     fn duplicate_content_length_is_validated() {
-        // Identical duplicates are legal (RFC 7230 §3.3.2) and forwarded.
+ // Identical duplicates are legal (RFC 7230 §3.3.2) and forwarded.
         let raw = b"POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 7\r\nContent-Length: 7\r\n\r\n";
         assert_eq!(
             Request::parse(raw, "http", 80)
@@ -982,7 +972,7 @@ mod tests {
                 .unwrap(),
             ("length", 7)
         );
-        // Conflicting duplicates are a smuggling vector: rejected.
+ // Conflicting duplicates are a smuggling vector: rejected.
         let raw = b"POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 7\r\nContent-Length: 8\r\n\r\n";
         let error = Request::parse(raw, "http", 80)
             .unwrap()
@@ -994,8 +984,8 @@ mod tests {
 
     #[test]
     fn connection_header_tokens_are_dropped_on_rebuild() {
-        // RFC 7230 §6.1: everything `Connection` names is hop-by-hop for this
-        // message, so it must not reach the upstream verbatim.
+ // RFC 7230 §6.1: everything `Connection` names is hop-by-hop for this
+ // message, so it must not reach the upstream verbatim.
         let raw = b"GET /x HTTP/1.1\r\nHost: a\r\nConnection: keep-alive, X-Custom-Hop\r\nX-Custom-Hop: 1\r\nX-Ok: 2\r\n\r\n";
         let built = Request::parse(raw, "http", 80).unwrap().build(true);
         let text = String::from_utf8(built).unwrap();
@@ -1084,10 +1074,10 @@ mod tests {
         assert!(text.ends_with("ghx: 无法连接 github.com（超时）\n"));
     }
 
-    // ------------------------------------------------------------------
-    // relay integration: a local canned upstream, the proxy in the middle,
-    // and a duplex pipe standing in for the browser.
-    // ------------------------------------------------------------------
+ // ------------------------------------------------------------------
+ // relay integration: a local canned upstream, the proxy in the middle,
+ // and a duplex pipe standing in for the browser.
+ // ------------------------------------------------------------------
 
     use crate::certs::CertService;
     use crate::config::Endpoints;
@@ -1108,9 +1098,9 @@ mod tests {
         )
     }
 
-    /// Serves the canned response for every request on every connection and
-    /// returns the bound port. The fake upstream mirrors what the relay
-    /// expects: it keeps the connection open until the request says `close`.
+ /// Serves the canned response for every request on every connection and
+ /// returns the bound port. The fake upstream mirrors what the relay
+ /// expects: it keeps the connection open until the request says `close`.
     async fn upstream(response: Vec<u8>) -> u16 {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -1195,7 +1185,7 @@ mod tests {
         );
         let out = run_relay(server(), request.as_bytes()).await;
         let text = String::from_utf8_lossy(&out);
-        // The chunk framing must survive untouched: no de-chunking, no re-chunk.
+ // The chunk framing must survive untouched: no de-chunking, no re-chunk.
         assert!(
             text.contains("5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n"),
             "got {text:?}"
@@ -1239,7 +1229,7 @@ mod tests {
 
     #[tokio::test]
     async fn unreachable_upstream_becomes_a_502() {
-        // Bind then drop, so the port is free but nothing listens on it.
+ // Bind then drop, so the port is free but nothing listens on it.
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         drop(listener);
@@ -1257,9 +1247,9 @@ mod tests {
 
     #[tokio::test]
     async fn bad_body_framing_is_a_400_before_the_upstream_is_contacted() {
-        // A port that is free but has nothing listening on it: if the relay
-        // opened the upstream before validating the body, this request would
-        // come back as a 502 instead of a 400.
+ // A port that is free but has nothing listening on it: if the relay
+ // opened the upstream before validating the body, this request would
+ // come back as a 502 instead of a 400.
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         drop(listener);
@@ -1286,8 +1276,8 @@ mod tests {
         assert!(text.contains("缺少 Host"));
     }
 
-    /// Never used at runtime, only to keep the `DuplexStream` import honest on
-    /// platforms where the tests above are compiled but skipped.
+ /// Never used at runtime, only to keep the `DuplexStream` import honest on
+ /// platforms where the tests above are compiled but skipped.
     #[allow(dead_code)]
     fn _assert_duplex(stream: DuplexStream) -> DuplexStream {
         stream

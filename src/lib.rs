@@ -1,21 +1,4 @@
-//! gha — GitHub access accelerator (Rust rewrite of the Python original).
-//!
-//! Module layout mirrors the Python source one-to-one:
-//!
-//! | Python        | Rust          | Notes                                            |
-//! |---------------|---------------|--------------------------------------------------|
-//! | `config.py`   | [`config`]    | constants, domain policy, wildcard matching      |
-//! | `store.py`    | [`store`]     | built-in endpoints + in-memory host set          |
-//! | `dnsclient.py`| [`dns`]       | multi-source DoH race + system resolver          |
-//! | `resolver.py` | [`resolver`]  | per-host address table, RTT ordering             |
-//! | —             | [`http1`]     | hand-rolled HTTP/1.1 head parse for DoH + relay  |
-//! | —             | [`net`]       | public-IPv4 / literal-IP predicates              |
-//! | `certs.py`    | [`certs`]     | CA + leaf issuance, in-process via rcgen         |
-//! | `tlsio.py`    | [`tls`]       | ClientHello/SNI + TLS streams                    |
-//! | `server.py`   | [`proxy`]     | listeners and HTTP relay                         |
-//! | `syscfg.py`   | [`syscfg`]    | hosts / registry / git takeover                  |
-//! | `main.py`     | [`engine`], [`window`] | orchestration and the floating ball    |
-//!
+//! gha — GitHub access accelerator.
 //! The interface is a single layered Win32 window painted by [`ball`]; the
 //! front end's own state lives in [`session`], which is free of OS calls so it
 //! still unit-tests on the Linux host.
@@ -29,6 +12,7 @@ pub mod config;
 pub mod dns;
 pub mod engine;
 pub mod proxy;
+pub mod message;
 pub mod resolver;
 /// Front-end state shared by the window and the (platform-free) tests.
 pub mod session;
@@ -38,15 +22,15 @@ pub mod tls;
 #[cfg(windows)]
 pub mod window;
 
-/// Default log sink: mirrors the Python version's `bus.put(("log", msg))`,
+/// Default log sink: mirrors the original `bus.put(("log", msg))` call,
 /// which the UI renders in its status area.
 pub mod logging {
     use std::sync::Arc;
 
     pub type LogFn = Arc<dyn Fn(&str) + Send + Sync>;
 
-    /// Logs to stderr with a `gha:` prefix. The GUI replaces this with a
-    /// channel-backed sink so messages can be shown in the window.
+ /// Logs to stderr with a `gha:` prefix. The GUI replaces this with a
+ /// channel-backed sink so messages can be shown in the window.
     pub fn stderr_sink() -> LogFn {
         Arc::new(|message: &str| eprintln!("gha: {message}"))
     }

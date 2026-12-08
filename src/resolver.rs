@@ -1,10 +1,3 @@
-//! Port of `resolver.py` — one address table per host.
-//!
-//! For every GitHub host the resolver merges cached addresses, fresh DoH
-//! answers and built-in hints, measures a real TCP connect for each candidate,
-//! then keeps them ordered by round-trip time. The first three are reused for as
-//! long as their TTL allows; a failed connection lets the caller fall through to
-//! the next candidate.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -33,7 +26,7 @@ struct Inner {
     addresses: HashMap<String, Vec<String>>,
     domain_address: HashMap<(String, String), Instant>,
     elapsed: HashMap<(String, u16), (Option<f64>, Instant)>,
-    /// Timestamped so idle entries can be pruned instead of accumulating (#4).
+ /// Timestamped so idle entries can be pruned instead of accumulating (#4).
     locks: HashMap<String, (Arc<Mutex<()>>, Instant)>,
 }
 
@@ -67,8 +60,8 @@ impl DomainResolver {
         })
     }
 
-    /// The Python API returns `list[str]`; so do we. Callers iterate the list
-    /// and try each address in order.
+ /// The API returns `list[str]`; so do we. Callers iterate the list
+ /// and try each address in order.
     pub async fn addresses(&self, host: &str) -> Vec<String> {
         let host = config::normalize_host(host);
         self.inner
@@ -80,8 +73,8 @@ impl DomainResolver {
             .unwrap_or_default()
     }
 
-    /// `invalidate` (`resolver.py:33`) — drop everything we know about a host so
-    /// the next attempt re-resolves from scratch.
+ /// `invalidate` — drop everything we know about a host so
+ /// the next attempt re-resolves from scratch.
     pub async fn invalidate(&self, host: &str) {
         let host = config::normalize_host(host);
         if host.is_empty() {
@@ -95,11 +88,10 @@ impl DomainResolver {
         self.dns.reset_state().await;
     }
 
-    /// `DomainResolver.resolve` (`resolver.py:41`).
-    ///
-    /// Yields the literal address for IP targets and all non-GitHub hosts
-    /// untouched (the OS resolver handles those), otherwise the ordered
-    /// candidates capped at `MAX_CANDIDATES`.
+ /// `DomainResolver.resolve` .
+ /// Yields the literal address for IP targets and all non-GitHub hosts
+ /// untouched (the OS resolver handles those), otherwise the ordered
+ /// candidates capped at `MAX_CANDIDATES`.
     pub async fn resolve(self: &Arc<Self>, host: &str, port: u16) -> Vec<String> {
         let host = config::normalize_host(host);
         if host.is_empty() {
@@ -116,9 +108,9 @@ impl DomainResolver {
         if addresses.is_empty() {
             let me = Arc::clone(self);
             let name = host.clone();
-            // Python uses `wait_for(shield(refresh(...)))`: the timeout only
-            // stops the *wait*, the refresh itself keeps running. Spawning a
-            // task and dropping the handle on timeout reproduces that.
+ // uses `wait_for(shield(refresh(...)))`: the timeout only
+ // stops the *wait*, the refresh itself keeps running. Spawning a
+ // task and dropping the handle on timeout reproduces that.
             let task = tokio::spawn(async move { me.refresh(&name, port, false).await });
             match timeout(Duration::from_secs_f64(COLD_TIMEOUT), task).await {
                 Ok(Ok(list)) => addresses = list,
@@ -129,7 +121,7 @@ impl DomainResolver {
         addresses
     }
 
-    /// `DomainResolver.refresh` (`resolver.py:65`).
+ /// `DomainResolver.refresh` .
     pub async fn refresh(self: &Arc<Self>, host: &str, port: u16, force: bool) -> Vec<String> {
         let host = config::normalize_host(host);
         if host.is_empty() {
@@ -137,7 +129,7 @@ impl DomainResolver {
         }
         let lock = {
             let mut inner = self.inner.lock().await;
-            // Prune idle entries instead of letting the map grow forever (#4).
+ // Prune idle entries instead of letting the map grow forever (#4).
             if inner.locks.len() > 256 {
                 let now = Instant::now();
                 inner
@@ -166,7 +158,7 @@ impl DomainResolver {
         let mut candidates: Vec<String> = Vec::new();
         let mut seen: HashSet<String> = HashSet::new();
 
-        // 1. Still-valid entries from the previous round.
+ // 1. Still-valid entries from the previous round.
         {
             let inner = self.inner.lock().await;
             if let Some(existing) = inner.addresses.get(&host) {
@@ -182,7 +174,7 @@ impl DomainResolver {
             }
         }
 
-        // 2. Fresh DoH answers.
+ // 2. Fresh DoH answers.
         let resolved = self.dns.resolve(&host).await;
         {
             let mut inner = self.inner.lock().await;
@@ -197,7 +189,7 @@ impl DomainResolver {
             }
         }
 
-        // 3. Built-in / user hints, tried even when DNS returned nothing.
+ // 3. Built-in / user hints, tried even when DNS returned nothing.
         for address in config::hint_ips(&host) {
             if seen.insert(address.clone()) {
                 candidates.push(address);
@@ -208,7 +200,7 @@ impl DomainResolver {
             return self.addresses(&host).await;
         }
 
-        // 4. Measure every candidate's TCP connect time in parallel.
+ // 4. Measure every candidate's TCP connect time in parallel.
         let mut set = JoinSet::new();
         for address in &candidates {
             let me = Arc::clone(self);
@@ -261,8 +253,8 @@ impl DomainResolver {
         ordered
     }
 
-    /// `_measure` (`resolver.py:111`) — real TCP connect, cached per
-    /// `(address, port)` with separate TTLs for success and failure.
+ /// `_measure` — real TCP connect, cached per
+ /// `(address, port)` with separate TTLs for success and failure.
     async fn measure(&self, address: &str, port: u16) -> Option<f64> {
         let key = (address.to_string(), port);
         let now = Instant::now();
@@ -306,7 +298,7 @@ impl DomainResolver {
         }
     }
 
-    /// `test_speed` (`resolver.py:131`) — warm-up sweep with progress.
+ /// `test_speed` — warm-up sweep with progress.
     pub async fn test_speed(
         self: &Arc<Self>,
         hosts: Option<Vec<String>>,
@@ -329,7 +321,7 @@ impl DomainResolver {
             }
         };
 
-        // Least-warmed hosts first, exactly like the Python sort.
+ // Least-warmed hosts first, exactly like the sort.
         let mut keyed: Vec<(usize, String)> = Vec::with_capacity(targets.len());
         {
             let inner = self.inner.lock().await;
@@ -368,8 +360,8 @@ impl DomainResolver {
         while set.join_next().await.is_some() {}
     }
 
-    /// `start_auto_refresh` (`resolver.py:160`) — 5 s delay, then refresh every
-    /// known host once per second, forever.
+ /// `start_auto_refresh` — 5 s delay, then refresh every
+ /// known host once per second, forever.
     pub async fn start_auto_refresh(self: &Arc<Self>) {
         let mut slot = self.refresh_task.lock().await;
         if slot.is_some() {
@@ -407,7 +399,7 @@ impl DomainResolver {
         self.closing.store(true, Ordering::SeqCst);
     }
 
-    /// Aborts the background refresher; called from `shutdown`.
+ /// Aborts the background refresher; called from `shutdown`.
     pub async fn stop_auto_refresh(&self) {
         if let Some(handle) = self.refresh_task.lock().await.take() {
             handle.abort();

@@ -1,17 +1,3 @@
-//! Port of `syscfg.py` — every change gha makes outside its own directory.
-//!
-//! Three groups of side effects live here and nowhere else:
-//!
-//! 1. **hosts file** — an in-place rewrite (never a rename: the file carries an
-//!    ACL that a replace would drop) between `# ghx begin` / `# ghx end`, with
-//!    the original encoding preserved (UTF-8 BOM > UTF-8 > GBK > cp1252).
-//! 2. **WinINet settings** — proxy override entries and the PAC URL, stored as
-//!    `ProxyEnable` / `ProxyServer` / `ProxyOverride` / `AutoConfigURL` in HKCU.
-//! 3. **git config** — the per-URL proxy keys, plus sslVerify which is only
-//!    relaxed when the hosts file is in force (the MITM needs it off).
-//!
-//! `state.json` records what was changed so a crash can be undone on the next
-//! launch; `Engine` also restores on drop (defect fix, see `engine.rs`).
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -45,7 +31,7 @@ pub enum HostsError {
     Io(String),
 }
 
-/// `supported()` — the takeover paths are Windows-only.
+/// `supported` — the takeover paths are Windows-only.
 pub const fn supported() -> bool {
     cfg!(windows)
 }
@@ -63,7 +49,7 @@ pub fn state_file() -> PathBuf {
 // hosts
 // ---------------------------------------------------------------------------
 
-/// `_read_hosts` (`syscfg.py:28`): decode with the original encoding so the
+/// `_read_hosts` : decode with the original encoding so the
 /// rewrite does not silently mangle non-ASCII comments.
 pub fn read_hosts() -> Result<(String, &'static str), HostsError> {
     let raw = std::fs::read(hosts_path()).map_err(|error| HostsError::Io(error.to_string()))?;
@@ -117,7 +103,7 @@ pub fn hosts_applied() -> bool {
     }
 }
 
-/// `can_write_hosts` (`syscfg.py:52`) — probes write access without changing
+/// `can_write_hosts` — probes write access without changing
 /// the file. False means PAC mode.
 pub fn can_write_hosts() -> bool {
     if !supported() || !hosts_path().is_file() {
@@ -163,7 +149,7 @@ fn is_conflicting(line: &str, domain_set: &crate::config::DomainSet) -> bool {
     domain_set.matches(items[1].trim_matches('.'))
 }
 
-/// `apply_hosts` (`syscfg.py:84`) — write the managed block.
+/// `apply_hosts` — write the managed block.
 pub fn apply_hosts(
     domains: &[&str],
     domain_set: &crate::config::DomainSet,
@@ -172,8 +158,8 @@ pub fn apply_hosts(
         return Ok(false);
     }
     let (text, encoding) = read_hosts()?;
-    // Python: `CRLF if CRLF in text or "\r\n" not in text else "\n"` — keep the
-    // file's own line ending, and default to CRLF for a single-line file.
+ // `CRLF if CRLF in text or "\r\n" not in text else "\n"` — keep the
+ // file's own line ending, and default to CRLF for a single-line file.
     let newline = if !text.contains('\n') || text.contains(CRLF) {
         CRLF
     } else {
@@ -201,7 +187,7 @@ pub fn apply_hosts(
     Ok(true)
 }
 
-/// `restore_hosts` (`syscfg.py:105`): drop the block and un-comment whatever we
+/// `restore_hosts` : drop the block and un-comment whatever we
 /// had to disable.
 pub fn restore_hosts() -> bool {
     if !supported() || !hosts_path().is_file() {
@@ -233,7 +219,7 @@ pub fn restore_hosts() -> bool {
     true
 }
 
-/// Splits on either line ending like Python's `str.splitlines()`, keeping empty
+/// Splits on either line ending like `str.splitlines`, keeping empty
 /// interior lines and dropping the trailing newline.
 fn split_lines(text: &str) -> Vec<String> {
     let mut out = Vec::new();
@@ -257,9 +243,8 @@ fn split_lines(text: &str) -> Vec<String> {
     out
 }
 
-/// `flush_dns` (`syscfg.py:130`).
-///
-/// Python calls `dnsapi.DnsFlushResolverCache()` first and then shells out to
+/// `flush_dns` .
+/// calls `dnsapi.DnsFlushResolverCache` first and then shells out to
 /// `ipconfig /flushdns`. The Windows crate does not expose that entry point
 /// (it lives in `dnsapi.dll` without a metadata binding), and `ipconfig` does
 /// the same cache flush, so only the subprocess path remains.
@@ -287,7 +272,7 @@ pub const VALUE_AUTOCONFIG: &str = "AutoConfigURL";
 #[cfg(windows)]
 const REG_PATH: &str = r"Software\Microsoft\Windows\CurrentVersion\Internet Settings";
 
-/// `notify_change` (`syscfg.py:146`) — tells WinINet to re-read the settings.
+/// `notify_change` — tells WinINet to re-read the settings.
 pub fn notify_change() {
     #[cfg(windows)]
     {
@@ -296,7 +281,7 @@ pub fn notify_change() {
         }
         const SETTINGS_CHANGED: u32 = 39;
         const REFRESH: u32 = 37;
-        // SAFETY: these only poke global proxy state.
+ // SAFETY: these only poke global proxy state.
         unsafe {
             let _ = windows::Win32::Networking::WinInet::InternetSetOptionW(
                 None,
@@ -309,7 +294,7 @@ pub fn notify_change() {
     }
 }
 
-/// `system_proxy` (`syscfg.py:153`): `(ProxyEnable, ProxyServer)`.
+/// `system_proxy` : `(ProxyEnable, ProxyServer)`.
 #[allow(dead_code)]
 pub fn system_proxy() -> (u32, String) {
     #[cfg(windows)]
@@ -331,8 +316,7 @@ pub fn proxy_override_value() -> Option<String> {
     reg_read_string(VALUE_OVERRIDE)
 }
 
-/// `proxy_override_add` (`syscfg.py:164`): append patterns to the current list.
-///
+/// `proxy_override_add` : append patterns to the current list.
 /// The pre-existing value is deliberately *not* returned: the caller snapshots
 /// it with [`proxy_override_value`] before calling, so the original text —
 /// spacing included, or the absence of the key — survives verbatim. Returning
@@ -361,7 +345,6 @@ pub fn proxy_override_add(patterns: &[String]) -> Result<(), String> {
 }
 
 /// Removes `ProxyOverride` entirely.
-///
 /// This is the faithful restore when the value did not exist before the
 /// takeover: writing an empty string back would leave a value behind where
 /// there was none, which is exactly what makes the old snapshot lossy.
@@ -383,7 +366,7 @@ pub fn proxy_override_set(value: &str) -> bool {
 }
 
 /// The three values `enable_pac` snapshots before it changes them. Field names
-/// match the registry names, which is also the Python snapshot key layout.
+/// match the registry names, which is also the snapshot key layout.
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct ProxySnapshot {
     #[serde(
@@ -421,7 +404,7 @@ pub fn proxy_snapshot() -> ProxySnapshot {
     }
 }
 
-/// `enable_pac` (`syscfg.py:197`) — snapshot, then point WinINet at the PAC.
+/// `enable_pac` — snapshot, then point WinINet at the PAC.
 pub fn enable_pac(pac_url: &str) -> ProxySnapshot {
     let snapshot = proxy_snapshot();
     apply_pac(pac_url);
@@ -440,7 +423,7 @@ pub fn apply_pac(pac_url: &str) -> bool {
     ok
 }
 
-/// `restore_auto_config` (`syscfg.py:219`). Returns false when a write failed
+/// `restore_auto_config` . Returns false when a write failed
 /// (#3); the caller keeps the snapshot so a later attempt can retry.
 pub fn restore_auto_config(snapshot: &ProxySnapshot) -> bool {
     if snapshot.is_empty() {
@@ -479,7 +462,7 @@ fn reg_read_dword(name: &str) -> Option<u32> {
     let path = wide(REG_PATH);
     let value = wide(name);
     let mut key = Default::default();
-    // SAFETY: the handle is closed on both exits; the buffer matches `size`.
+ // SAFETY: the handle is closed on both exits; the buffer matches `size`.
     unsafe {
         if RegOpenKeyExW(HKEY_CURRENT_USER, PCWSTR(path.as_ptr()), None, KEY_READ, &mut key).is_err() {
             return None;
@@ -513,7 +496,7 @@ fn reg_read_string(name: &str) -> Option<String> {
     let path = wide(REG_PATH);
     let value = wide(name);
     let mut key = Default::default();
-    // SAFETY: `size` is queried first, the buffer is then allocated to match.
+ // SAFETY: `size` is queried first, the buffer is then allocated to match.
     unsafe {
         if RegOpenKeyExW(HKEY_CURRENT_USER, PCWSTR(path.as_ptr()), None, KEY_READ, &mut key).is_err() {
             return None;
@@ -572,7 +555,7 @@ fn reg_write_string(name: &str, value: &str) -> bool {
         )
     };
     let mut key = Default::default();
-    // SAFETY: `data` outlives the call.
+ // SAFETY: `data` outlives the call.
     unsafe {
         if RegOpenKeyExW(
             HKEY_CURRENT_USER,
@@ -601,7 +584,7 @@ fn reg_write_dword(name: &str, value: u32) -> bool {
     let key_name = wide(name);
     let bytes = value.to_le_bytes();
     let mut key = Default::default();
-    // SAFETY: `bytes` outlives the call.
+ // SAFETY: `bytes` outlives the call.
     unsafe {
         if RegOpenKeyExW(
             HKEY_CURRENT_USER,
@@ -631,7 +614,7 @@ fn reg_delete(name: &str) -> bool {
     let path = wide(REG_PATH);
     let key_name = wide(name);
     let mut key = Default::default();
-    // SAFETY: the key handle is closed on both exits.
+ // SAFETY: the key handle is closed on both exits.
     unsafe {
         if RegOpenKeyExW(
             HKEY_CURRENT_USER,
@@ -644,9 +627,9 @@ fn reg_delete(name: &str) -> bool {
         {
             return false;
         }
-        // `RegDeleteValueW` reports `WIN32_ERROR` directly (not a `Result`).
+ // `RegDeleteValueW` reports `WIN32_ERROR` directly (not a `Result`).
         let code = RegDeleteValueW(key, PCWSTR(key_name.as_ptr()));
-        // Deleting a value that is not there already restored it.
+ // Deleting a value that is not there already restored it.
         let ok = code == ERROR_SUCCESS || code == ERROR_FILE_NOT_FOUND;
         let _ = RegCloseKey(key);
         ok
@@ -779,7 +762,6 @@ pub fn git_proxy_restore(snapshot: &BTreeMap<String, Option<String>>) {
 
 /// Everything the takeover changed, written **before** the change is made so an
 /// interrupted start-up can always be undone (defect fix #2).
-///
 /// `override` holds the registry value verbatim (`None` = the key did not
 /// exist); `override_applied` records whether it was actually written, which is
 /// what tells recovery to put the old value back or to delete the key again.
@@ -806,7 +788,6 @@ pub struct TakeoverState {
 }
 
 /// A `null` where an object is expected is treated as "absent".
-///
 /// Not a compatibility shim: `null` is simply the most common way a hand-edited
 /// or truncated state file fails, and losing the whole record over one `null`
 /// would mean losing the restore instructions it carries.
@@ -837,7 +818,7 @@ pub fn load_state() -> Option<TakeoverState> {
 }
 
 pub fn clear_state() -> std::io::Result<()> {
-    // A missing state file means there is nothing to undo, which is success.
+ // A missing state file means there is nothing to undo, which is success.
     match std::fs::remove_file(state_file()) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -858,7 +839,7 @@ fn write_json(path: &std::path::Path, payload: &impl serde::Serialize) -> std::i
     Ok(())
 }
 
-/// `pid_alive` (`syscfg.py:295`) — decides whether a leftover `state.json`
+/// `pid_alive` — decides whether a leftover `state.json`
 /// belongs to a live instance or to a crash.
 pub fn pid_alive(pid: u32) -> bool {
     if pid == 0 {
@@ -870,7 +851,7 @@ pub fn pid_alive(pid: u32) -> bool {
         use windows::Win32::System::Threading::{
             OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
         };
-        // SAFETY: the handle is closed as soon as it is opened.
+ // SAFETY: the handle is closed as soon as it is opened.
         unsafe {
             match OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
                 Ok(handle) => {
@@ -959,9 +940,9 @@ mod tests {
 
     #[test]
     fn absent_override_survives_the_round_trip_as_absent() {
-        // The snapshot must keep "the key did not exist" distinct from "the key
-        // held an empty string": recovery deletes in the first case and writes
-        // in the second, and writing an empty value leaves a key behind.
+ // The snapshot must keep "the key did not exist" distinct from "the key
+ // held an empty string": recovery deletes in the first case and writes
+ // in the second, and writing an empty value leaves a key behind.
         let state = TakeoverState {
             override_applied: true,
             override_value: None,

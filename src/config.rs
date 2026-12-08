@@ -1,4 +1,3 @@
-//! Port of `config.py` — constants, domain policy tables and matching.
 
 use std::collections::{HashMap, VecDeque};
 use std::net::{IpAddr, Ipv4Addr};
@@ -41,7 +40,7 @@ pub const REFRESH_PAUSE: f64 = 1.0;
 pub const CA_SUBJECT: &str = "/CN=GHA";
 
 /// State directory: `GHX_HOME` overrides the executable's directory.
-/// Python resolves this once at import time; we resolve it per call so tests
+/// resolves this once at import time; we resolve it per call so tests
 /// and the GUI can point it elsewhere before start-up.
 pub fn home_dir() -> PathBuf {
     match std::env::var_os("GHX_HOME") {
@@ -128,9 +127,8 @@ pub const WILDCARD_DOMAINS: &[&str] = &[
     "*.githubapp.com",
 ];
 
-/// Per-domain connection policy (`DomainConfig` in `config.py:63`).
-///
-/// Only the TLS knobs survive. The Python table also carried `ip` / `timeout` /
+/// Per-domain connection policy (`DomainConfig` in ).
+/// Only the TLS knobs survive. The table also carried `ip` / `timeout` /
 /// `destination` / `status` / `content_type` / `content_value`, but nothing in
 /// this build reads them — the resolver owns addresses, the listener set owns
 /// timeouts and the relay owns responses. Carrying them would advertise policy
@@ -156,10 +154,9 @@ impl DomainConfig {
         self
     }
 
-    /// `config.py:74` — expand `@domain` / `@ipaddress` / `@random`.
-    ///
-    /// Returns `None` when SNI is disabled or the expansion is empty, which the
-    /// caller maps to "send no SNI at all".
+ /// — expand `@domain` / `@ipaddress` / `@random`.
+ /// Returns `None` when SNI is disabled or the expansion is empty, which the
+ /// caller maps to "send no SNI at all".
     pub fn sni_for(&self, domain: &str, address: &str) -> Option<String> {
         if !self.tls_sni {
             return None;
@@ -190,8 +187,8 @@ impl DomainConfig {
 fn random_decimal() -> String {
     let mut bytes = [0u8; 4];
     if ring_rand(&mut bytes).is_err() {
-        // Fallback keeps the function total; the value is only used as a
-        // throwaway SNI obfuscator.
+ // Fallback keeps the function total; the value is only used as a
+ // throwaway SNI obfuscator.
         let nanos = std::time::SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
             .map(|d| d.subsec_nanos())
@@ -247,9 +244,8 @@ pub fn domain_configs() -> Vec<(&'static str, DomainConfig)> {
     ]
 }
 
-/// `DomainPattern` (`config.py:130`).
-///
-/// Python builds a regex with `\*` replaced by `[^.]*`, which can never cross a
+/// `DomainPattern` .
+/// builds a regex with `\*` replaced by `[^.]*`, which can never cross a
 /// dot. That is exactly segment-wise matching with equal segment counts, so the
 /// regex is not needed here.
 #[derive(Clone, Debug)]
@@ -335,7 +331,7 @@ impl<V> LruCache<V> {
     }
 }
 
-/// `DomainSet` (`config.py:145`): most-specific-pattern-wins lookup with a
+/// `DomainSet` : most-specific-pattern-wins lookup with a
 /// bounded cache.
 pub struct DomainSet {
     items: Vec<(DomainPattern, DomainConfig)>,
@@ -402,14 +398,13 @@ impl Default for DomainSet {
     }
 }
 
-/// `config.py` trims whitespace, lowercases and drops a single trailing dot.
+/// trims whitespace, lowercases and drops a single trailing dot.
 pub fn normalize_host(host: &str) -> String {
     let trimmed = host.trim().to_ascii_lowercase();
     trimmed.strip_suffix('.').unwrap_or(&trimmed).to_string()
 }
 
-/// `pick_port` (`config.py:182`): first bindable port at or above `base`.
-///
+/// `pick_port` : first bindable port at or above `base`.
 /// Kept for callers that only need the number (tests, diagnostics). Production
 /// binding goes through [`bind_port`], which holds the socket for real and so
 /// has no probe-bind race (#5).
@@ -543,7 +538,7 @@ type HintsMemo = Option<(SystemTime, Hints)>;
 
 static HINTS_MEMO: Mutex<HintsMemo> = Mutex::new(None);
 
-/// `domain_hints()` (`config.py:253`): `domains.json` re-read on mtime change.
+/// `domain_hints` : `domains.json` re-read on mtime change.
 pub fn domain_hints() -> Hints {
     let path = hints_file();
     let stamp = match std::fs::metadata(&path).and_then(|meta| meta.modified()) {
@@ -590,9 +585,9 @@ pub fn parse_hints(raw: Option<&str>) -> HashMap<String, Vec<String>> {
     };
     for (host, raw_value) in object {
         let name = normalize_host(host);
-        // Python: `raw.get("ips") or raw.get("ip")` — an empty `ips` falls
-        // through to `ip`, so replicate the truthiness check rather than the
-        // mere presence check.
+ // `raw.get("ips") or raw.get("ip")` — an empty `ips` falls
+ // through to `ip`, so replicate the truthiness check rather than the
+ // mere presence check.
         let value = match raw_value {
             serde_json::Value::Object(map) => {
                 let ips = map.get("ips").filter(|value| is_truthy(value));
@@ -626,7 +621,7 @@ pub fn parse_hints(raw: Option<&str>) -> HashMap<String, Vec<String>> {
     hints
 }
 
-/// `hint_ips()` (`config.py:286`): user hints first, then built-ins, deduped.
+/// `hint_ips` : user hints first, then built-ins, deduped.
 pub fn hint_ips(host: &str) -> Vec<String> {
     let host = normalize_host(host);
     let user = domain_hints().remove(&host).unwrap_or_default();
@@ -652,7 +647,6 @@ pub fn hint_ips(host: &str) -> Vec<String> {
 }
 
 // Built-in GitHub endpoints and the in-memory set learned at runtime.
-//
 // The endpoint list used to live in `endpoints.json`. It is now compiled in:
 // every fresh instance starts with the full canonical list, and hosts seen
 // while accelerating are added for the current run only. Nothing is written
@@ -747,9 +741,9 @@ mod tests {
         let set = DomainSet::new();
         assert!(set.matches("a.github.com"));
         assert!(!set.matches("a.b.github.com"));
-        // A bare two-label domain is not covered by a `*.` rule...
+ // A bare two-label domain is not covered by a `*.` rule...
         assert!(!set.matches("githubassets.com"));
-        // ...but its one-label-deeper child is.
+ // ...but its one-label-deeper child is.
         assert!(set.matches("github.githubassets.com"));
         assert!(set.matches("x.githubusercontent.com"));
     }
@@ -808,9 +802,9 @@ mod tests {
     fn patterns_are_sorted_by_specificity() {
         let set = DomainSet::new();
         let patterns = set.patterns();
-        // "github.com" (2 segments) must come before the two-segment wildcards
-        // only if it sorts first by the replaced-segment key; the real contract
-        // is that a 3-segment rule always beats a 2-segment rule.
+ // "github.com" (2 segments) must come before the two-segment wildcards
+ // only if it sorts first by the replaced-segment key; the real contract
+ // is that a 3-segment rule always beats a 2-segment rule.
         let index_exact = patterns.iter().position(|p| p == "*.github.com");
         let index_api = patterns.iter().position(|p| p == "gist.github.com");
         assert!(index_api.unwrap() < index_exact.unwrap());

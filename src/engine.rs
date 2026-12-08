@@ -1,20 +1,3 @@
-//! Port of `main.py`'s `Engine` — start-up order, takeover, teardown.
-//!
-//! Three defects of the Python version are fixed here, everything else is 1:1:
-//!
-//! | # | Python | Rust |
-//! |---|--------|------|
-//! | 1 | `_restore()` only runs on the happy path, so an exception after the
-//!       hosts file was rewritten leaves the machine pointing at a dead proxy | `Takeover` restores in `Drop` |
-//! | 2 | `state.json` is written *after* the settings change, leaving a window
-//!       where a hard kill leaves `http.sslverify=false` behind forever |
-//!       snapshots are persisted before the first write |
-//! | 3 | `git config --global http.sslverify false` disables verification for
-//!       **every** repository | `http.<url>.sslVerify=false` for the two
-//!       intercepted hosts only |
-//!
-//! Start-up order (same as `main.py:93`): CA → prewarm → trust → listen →
-//! takeover → warm up the core domains → running.
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -33,18 +16,18 @@ use crate::syscfg::{self, ProxySnapshot, TakeoverState};
 pub const CORE_WARMUP_TIMEOUT: f64 = 12.0;
 /// `STOP_WATCHDOG_MS` in the UI.
 pub const STOP_WATCHDOG: std::time::Duration = std::time::Duration::from_millis(12_000);
-/// Default parallelism for the warm-up sweep (`resolver.py` uses 6).
+/// Default parallelism for the warm-up sweep ( uses 6).
 const WARM_CONCURRENCY: usize = 6;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RunState {
-    /// `("listening", ports, uid)`
+ /// `("listening", ports, uid)`
     Listening,
-    /// `("running", ports, uid)`
+ /// `("running", ports, uid)`
     Running,
-    /// `("error", message, uid)`
+ /// `("error", message, uid)`
     Error(String),
-    /// `("stopped", "", uid)`
+ /// `("stopped", "", uid)`
     Stopped,
 }
 
@@ -76,9 +59,9 @@ pub enum Event {
 }
 
 impl Event {
-    /// The run this event belongs to. Consumers drop events whose uid does
-    /// not match the engine they currently hold, so a late event from an
-    /// already-stopped run can never touch the new one (defect #1).
+ /// The run this event belongs to. Consumers drop events whose uid does
+ /// not match the engine they currently hold, so a late event from an
+ /// already-stopped run can never touch the new one (defect #1).
     pub fn uid(&self) -> u64 {
         match self {
             Event::State { uid, .. }
@@ -107,15 +90,14 @@ impl Mode {
 }
 
 /// Every external change, with everything needed to undo it.
-///
 /// Dropping this value restores the system; that is defect fix #1, and it is
 /// what makes "hosts points at us but the listener died" impossible to reach.
 pub struct Takeover {
     mode: Mode,
-    /// The registry value as it was before the takeover (`None` = absent).
+ /// The registry value as it was before the takeover (`None` = absent).
     override_value: Option<String>,
-    /// Whether `override_value` was actually written; without this flag `None`
-    /// cannot be told apart from "we never touched the key".
+ /// Whether `override_value` was actually written; without this flag `None`
+ /// cannot be told apart from "we never touched the key".
     override_applied: bool,
     pac: ProxySnapshot,
     pac_applied: bool,
@@ -128,14 +110,14 @@ pub struct Takeover {
 }
 
 impl Takeover {
-    /// `_take_over` (`main.py:144`), reordered so `state.json` is durable first.
+ /// `_take_over` , reordered so `state.json` is durable first.
     fn begin(
         ports: &BTreeMap<String, u16>,
         preferred: Mode,
         domain_set: &DomainSet,
         log: LogFn,
     ) -> Self {
-        // Phase 1: read everything we might overwrite.
+ // Phase 1: read everything we might overwrite.
         let override_value = syscfg::proxy_override_value();
         let pac = syscfg::proxy_snapshot();
         let git_available = syscfg::git_available();
@@ -152,8 +134,8 @@ impl Takeover {
 
         let mut takeover = Self {
             mode: preferred,
-            // Both snapshots go into the state file written in phase 2; only
-            // the one matching the mode is actually applied.
+ // Both snapshots go into the state file written in phase 2; only
+ // the one matching the mode is actually applied.
             override_value: override_value.clone(),
             override_applied: false,
             pac: pac.clone(),
@@ -166,9 +148,9 @@ impl Takeover {
             log,
         };
 
-        // Phase 2: persist the intent before touching anything (fix #2). If the
-        // state file cannot be written there is nothing to recover from, so the
-        // takeover is aborted and the system is left exactly as it was.
+ // Phase 2: persist the intent before touching anything (fix #2). If the
+ // state file cannot be written there is nothing to recover from, so the
+ // takeover is aborted and the system is left exactly as it was.
         if let Err(error) = takeover.write_state(ports) {
             (takeover.log)(&format!(
                 "状态文件写入失败，放弃接管以保持系统原样：{error}"
@@ -176,33 +158,33 @@ impl Takeover {
             return takeover;
         }
 
-        // Phase 3: apply.
+ // Phase 3: apply.
         if preferred == Mode::Hosts {
             match syscfg::proxy_override_add(&domain_set.patterns()) {
-                // Keep the phase-1 snapshot rather than the value echoed back by
-                // the write: only the original `Option` (and the exact bytes it
-                // held) can restore "absent" as absent.
+ // Keep the phase-1 snapshot rather than the value echoed back by
+ // the write: only the original `Option` (and the exact bytes it
+ // held) can restore "absent" as absent.
                 Ok(()) => {
                     takeover.override_applied = true;
-                    // Refresh the state file now that the key really was
-                    // written, so a crash before restore knows whether to put a
-                    // value back or to delete the key.
+ // Refresh the state file now that the key really was
+ // written, so a crash before restore knows whether to put a
+ // value back or to delete the key.
                     if let Err(error) = takeover.write_state(ports) {
                         (takeover.log)(&format!(
                             "ProxyOverride 已写入，但状态文件更新失败：{error}"
                         ));
                     }
                 }
-                // Not fatal: the hosts takeover itself does not depend on it,
-                // but the caller needs to know the snapshot is not restorable.
+ // Not fatal: the hosts takeover itself does not depend on it,
+ // but the caller needs to know the snapshot is not restorable.
                 Err(message) => {
                     (takeover.log)(&format!(
                         "ProxyOverride 写入注册表失败（hosts 接管不受影响）：{message}"
                     ));
                 }
             }
-            // `apply_hosts` may still fail (hosts file locked by the AV, etc.);
-            // the documented fallback is PAC mode.
+ // `apply_hosts` may still fail (hosts file locked by the AV, etc.);
+ // the documented fallback is PAC mode.
             match syscfg::apply_hosts(config::HOSTS_DOMAINS, domain_set) {
                 Ok(true) => {
                     if git_available {
@@ -220,7 +202,7 @@ impl Takeover {
             }
         }
 
-        // PAC path (either chosen up front or as the fallback above).
+ // PAC path (either chosen up front or as the fallback above).
         takeover.pac = syscfg::proxy_snapshot();
         takeover.git_proxy = if git_available {
             syscfg::git_proxy_snapshot()
@@ -274,15 +256,15 @@ impl Takeover {
             .map_err(|error| format!("状态文件写入失败，进程中断后可能无法自动恢复：{error}"))
     }
 
-    /// `_restore` (`main.py:174`). Idempotent, so `Drop` and the normal path can
-    /// both call it.
+ /// `_restore` . Idempotent, so `Drop` and the normal path can
+ /// both call it.
     pub fn restore(&mut self) {
         if self.restored {
             return;
         }
         self.restored = true;
-        // No catch_unwind here: the release profile uses panic=abort, and the
-        // body only calls Windows FFI that reports failures as bools.
+ // No catch_unwind here: the release profile uses panic=abort, and the
+ // body only calls Windows FFI that reports failures as bools.
         let mut failures: Vec<String> = Vec::new();
         if self.mode == Mode::Hosts && !syscfg::restore_hosts() {
             failures.push("hosts 文件还原失败".to_string());
@@ -290,8 +272,8 @@ impl Takeover {
         if self.override_applied {
             let restored = match self.override_value.as_deref() {
                 Some(previous) => syscfg::proxy_override_set(previous),
-                // No value existed before us, so the faithful undo is to remove
-                // the key again — an empty string would be a value we invented.
+ // No value existed before us, so the faithful undo is to remove
+ // the key again — an empty string would be a value we invented.
                 None => syscfg::proxy_override_delete(),
             };
             if !restored {
@@ -310,9 +292,9 @@ impl Takeover {
             self.git_proxy_applied = false;
         }
         if self.sslverify_applied {
-            // Restore the per-URL snapshot taken at begin() (None = the key was
-            // unset before us), exactly like the crash-recovery path — clearing
-            // unconditionally would delete values the user had set themselves.
+ // Restore the per-URL snapshot taken at begin (None = the key was
+ // unset before us), exactly like the crash-recovery path — clearing
+ // unconditionally would delete values the user had set themselves.
             syscfg::git_set_many(&self.sslverify_urls);
             self.sslverify_applied = false;
         }
@@ -334,7 +316,7 @@ impl Drop for Takeover {
     }
 }
 
-/// `recover_from_state` (`main.py:218`): undo whatever a killed instance left
+/// `recover_from_state` : undo whatever a killed instance left
 /// behind. Returns true when something actually needed repairing.
 pub fn recover_from_state() -> bool {
     let Some(state) = syscfg::load_state() else {
@@ -349,7 +331,7 @@ pub fn recover_from_state() -> bool {
             failures.push("ProxyOverride 还原失败".to_string());
         }
     } else if state.override_applied && !syscfg::proxy_override_delete() {
-        // The key was created by the interrupted run; removing it is the undo.
+ // The key was created by the interrupted run; removing it is the undo.
         failures.push("ProxyOverride 删除失败".to_string());
     }
     if !state.pac.is_empty() && !syscfg::restore_auto_config(&state.pac) {
@@ -373,8 +355,8 @@ pub fn recover_from_state() -> bool {
     true
 }
 
-/// `Engine` (`main.py:54`). Runs as one task on the shared runtime; the UI holds
-/// a handle and drives it through `stop()`.
+/// `Engine` . Runs as one task on the shared runtime; the UI holds
+/// a handle and drives it through `stop`.
 pub struct Engine {
     pub uid: u64,
     events: mpsc::UnboundedSender<Event>,
@@ -426,13 +408,13 @@ impl Engine {
         });
     }
 
-    /// `stop` (`main.py:206`).
+ /// `stop` .
     pub fn stop(&self) {
         self.stop_requested.store(true, Ordering::SeqCst);
         self.notify.notify_waiters();
     }
 
-    /// `_main` (`main.py:93`).
+ /// `_main` .
     pub async fn run(self: Arc<Self>) {
         let result = self.run_inner().await;
         if let Err(message) = result {
@@ -463,9 +445,9 @@ impl Engine {
         .await
         .map_err(|error| format!("证书准备失败：{error}"))?
         .map_err(|error| error.to_string())?;
-        // #8: the trust-install result is not fatal (the proxy still serves),
-        // but it must be visible — a silent failure leaves the user debugging
-        // TLS errors that have nothing to do with the proxy.
+ // #8: the trust-install result is not fatal (the proxy still serves),
+ // but it must be visible — a silent failure leaves the user debugging
+ // TLS errors that have nothing to do with the proxy.
         if trust {
             (self.log)("CA 证书已安装到系统信任库");
         } else {
@@ -528,8 +510,8 @@ impl Engine {
             return Ok(());
         }
 
-        // Takeover runs on a blocking thread: registry and hosts writes are
-        // synchronous and can take tens of milliseconds.
+ // Takeover runs on a blocking thread: registry and hosts writes are
+ // synchronous and can take tens of milliseconds.
         let domain_set = Arc::clone(&self.domain_set);
         let log = Arc::clone(&self.log);
         let takeover =
@@ -555,7 +537,7 @@ impl Engine {
             }
         }
 
-        // Warm up the eight core domains, but never block start-up on it.
+ // Warm up the eight core domains, but never block start-up on it.
         let warmup_progress: crate::resolver::ProgressFn = {
             let engine = Arc::downgrade(self);
             Arc::new(move |done: usize, total: usize| {
@@ -591,7 +573,7 @@ impl Engine {
 
         if !self.stop_requested.load(Ordering::SeqCst) {
             resolver.start_auto_refresh().await;
-            // `_warm_rest`: everything outside the core set, in the background.
+ // `_warm_rest`: everything outside the core set, in the background.
             let rest = Arc::clone(&resolver);
             tokio::spawn(async move {
                 let hosts: Vec<String> = config::HOSTS_DOMAINS
@@ -605,9 +587,9 @@ impl Engine {
             });
         }
 
-        // Register the waiter BEFORE checking the flag: `stop()` wakes only
-        // already-registered waiters, so checking first could miss the wakeup
-        // and leave the engine waiting forever.
+ // Register the waiter BEFORE checking the flag: `stop` wakes only
+ // already-registered waiters, so checking first could miss the wakeup
+ // and leave the engine waiting forever.
         let notified = self.notify.notified();
         if !self.stop_requested.load(Ordering::SeqCst) {
             notified.await;
@@ -617,8 +599,8 @@ impl Engine {
         Ok(())
     }
 
-    /// `_cleanup` (`main.py:195`), in the same order: stop refreshing, close the
-    /// listeners, restore the system.
+ /// `_cleanup` , in the same order: stop refreshing, close the
+ /// listeners, restore the system.
     async fn cleanup(
         &self,
         server: Option<Arc<GhxServer>>,
@@ -633,8 +615,8 @@ impl Engine {
             server.stop().await;
         }
         if let Some(mut takeover) = takeover {
-            // Explicit restore first so a blocking-thread call cannot be
-            // skipped by task abortion; Drop is the safety net.
+ // Explicit restore first so a blocking-thread call cannot be
+ // skipped by task abortion; Drop is the safety net.
             let _ = tokio::task::spawn_blocking(move || takeover.restore()).await;
         }
         *self.server.lock().expect("server slot") = None;
@@ -666,17 +648,17 @@ mod tests {
             restored: true,
             log: crate::logging::noop_sink(),
         };
-        // Nothing to undo, and a second call must be a no-op rather than a
-        // second round of registry writes.
+ // Nothing to undo, and a second call must be a no-op rather than a
+ // second round of registry writes.
         takeover.restore();
         takeover.restore();
     }
 
     #[test]
     fn restore_undoes_a_key_that_did_not_exist_before() {
-        // `override_value: None` + `applied` is the "we created the value" case:
-        // restore has to run the delete path, not skip it (skipping is what left
-        // an empty value behind) and not write an empty string.
+ // `override_value: None` + `applied` is the "we created the value" case:
+ // restore has to run the delete path, not skip it (skipping is what left
+ // an empty value behind) and not write an empty string.
         let mut takeover = Takeover {
             mode: Mode::Hosts,
             override_value: None,
@@ -692,7 +674,7 @@ mod tests {
         };
         takeover.restore();
         assert!(!takeover.override_applied);
-        // Idempotent: a second restore must not try to delete anything again.
+ // Idempotent: a second restore must not try to delete anything again.
         takeover.restore();
     }
 
@@ -717,7 +699,7 @@ mod tests {
     }
 
     #[test]
-    fn mode_names_match_the_python_strings() {
+    fn mode_names_match() {
         assert_eq!(Mode::Hosts.as_str(), "hosts");
         assert_eq!(Mode::Pac.as_str(), "pac");
     }

@@ -1,5 +1,4 @@
 //! Front-end state that is not tied to any OS call.
-//!
 //! The window module owns the engine handle and the message loop; everything
 //! here is plain data, which keeps the interesting decisions (when the ball
 //! counts as running, what the menu item says, how a burst of traffic is
@@ -24,13 +23,13 @@ pub enum Phase {
 }
 
 impl Phase {
-    /// Green while the tunnel is up; gold for every other phase.
+ /// Green while the tunnel is up; gold for every other phase.
     pub fn is_active(self) -> bool {
         matches!(self, Phase::Running)
     }
 
-    /// A click on the ball is ignored while a transition is in flight, so a
-    /// double click cannot queue a start behind a stop.
+ /// A click on the ball is ignored while a transition is in flight, so a
+ /// double click cannot queue a start behind a stop.
     pub fn is_settled(self) -> bool {
         !matches!(self, Phase::Starting | Phase::Stopping)
     }
@@ -62,23 +61,23 @@ impl RateMeter {
         Self::default()
     }
 
-    /// Bytes/s currently measured. Zero means "no traffic".
+ /// Bytes/s currently measured. Zero means "no traffic".
     pub fn rate(&self) -> f32 {
         self.rate
     }
 
-    /// Forget the previous counter, for a fresh engine instance.
+ /// Forget the previous counter, for a fresh engine instance.
     pub fn reset(&mut self) {
         self.total = 0;
         self.at = None;
         self.rate = 0.0;
     }
 
-    /// Feed one reading of the cumulative byte counter.
+ /// Feed one reading of the cumulative byte counter.
     pub fn sample(&mut self, total: u64, now: Instant) {
         let Some(at) = self.at else {
-            // The first reading only establishes a baseline: there is no
-            // interval to divide by yet.
+ // The first reading only establishes a baseline: there is no
+ // interval to divide by yet.
             self.at = Some(now);
             self.total = total;
             return;
@@ -150,7 +149,7 @@ mod tests {
         for step in 1..=20u64 {
             meter.sample(per_tick * step, start + Duration::from_millis(100 * step));
         }
-        // 1 MiB/s within 10%: the smoothing has settled by then.
+ // 1 MiB/s within 10%: the smoothing has settled by then.
         assert!(
             (meter.rate() - 1_048_576.0).abs() < 104_857.0,
             "measured {}",
@@ -165,7 +164,7 @@ mod tests {
         meter.sample(0, start);
         meter.sample(9_000_000, start + Duration::from_millis(100));
         let before = meter.rate();
-        // A new server instance starts its counters at zero again.
+ // A new server instance starts its counters at zero again.
         meter.sample(0, start + Duration::from_millis(200));
         assert!(meter.rate() >= 0.0);
         assert!(meter.rate() < before, "the meter must fall, not spike");
@@ -177,8 +176,8 @@ mod tests {
         let start = Instant::now();
         meter.sample(5_000_000, start);
         meter.sample(5_000_000, start + Duration::from_millis(100));
-        // The jump from zero to five megabytes happened before the baseline,
-        // so it must not be reported as a burst.
+ // The jump from zero to five megabytes happened before the baseline,
+ // so it must not be reported as a burst.
         assert_eq!(meter.rate(), 0.0);
     }
 }
