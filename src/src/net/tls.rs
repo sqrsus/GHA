@@ -148,6 +148,21 @@ impl Conn {
     /// Returns the bytes up to and including `sep`. On EOF the remainder is
     /// returned as-is, which is how the relay notices a truncated head; an EOF
     /// on an empty buffer is `Closed`.
+    ///
+    /// The three outcomes are deliberately distinct so callers cannot confuse
+    /// them:
+    /// - `Ok(data)` where `data` ends with `sep`: a complete head.
+    /// - `Ok(data)` where `data` does *not` end with `sep`: EOF arrived with
+    ///   a partial head. Callers detect this with `ends_with` and close.
+    /// - `Err(Closed)`: EOF on an empty buffer — the peer sent nothing.
+    /// - `Err(Timeout)` / `Err(TooLong)` / `Err(Io)`: the read failed.
+    ///
+    /// The `limit` is enforced at three points: when the separator is found
+    /// (an oversized head is rejected even though the separator arrived),
+    /// before each `fill` (an already-oversized buffer is rejected without
+    /// another read), and immediately after each `fill` (a single read can
+    /// add up to `BUF_SIZE` bytes, so the buffer can jump past `limit`
+    /// without the separator ever appearing).
     pub async fn read_until(
         &mut self,
         sep: &[u8],
@@ -178,10 +193,19 @@ impl Conn {
                 }
             };
             if !self.fill(remaining).await? {
+                // EOF: hand back whatever is buffered so the relay can notice
+                // a truncated head; an empty buffer means the peer closed
+                // without sending anything, which is a closed connection.
                 if self.buf.is_empty() {
                     return Err(ConnError::Closed);
                 }
                 return Ok(std::mem::take(&mut self.buf));
+            }
+            // A single read can add up to `BUF_SIZE` bytes, so the buffer can
+            // jump past `limit` without the separator ever appearing. Check
+            // right away instead of looping back and re-reading a full buffer.
+            if self.buf.len() > limit {
+                return Err(ConnError::TooLong);
             }
         }
     }
@@ -456,6 +480,36 @@ mod tests {
         // No separator will ever arrive, and the buffer outgrows the limit.
         let error = conn.read_until(b"\r\n\r\n", 256, None).await.unwrap_err();
         assert!(matches!(error, ConnError::TooLong));
+    }
+
+    #[tokio::test]
+    async fn a_single_fill_overshooting_the_limit_is_rejected() {
+        // The separator never arrives and one read delivers more than `limit`
+        // bytes at once: the post-fill check must reject it without spinning.
+        let (mut client, server) = tokio::io::duplex(4096);
+        client.write_all(&vec![b'a'; 4096]).await.unwrap();
+        let mut conn = Conn::new(server, "test");
+        let error = conn.read_until(b"\r\n\r\n", 256, None).await.unwrap_err();
+        assert!(matches!(error, ConnError::TooLong));
+    }
+
+    #[tokio::test]
+    async fn overshoot_with_separator_inside_the_limit_returns_the_head() {
+        // One read delivers more than `limit` bytes, but the separator sits
+        // inside the limit: the head is returned and the remainder stays
+        // buffered for the next read.
+        let (mut client, server) = tokio::io::duplex(4096);
+        let mut payload = vec![b'a'; 100];
+        payload.extend_from_slice(b"head\r\n\r\n");
+        payload.extend_from_slice(&[b'a'; 200]);
+        client.write_all(&payload).await.unwrap();
+        let mut conn = Conn::new(server, "test");
+        let head = conn.read_until(b"\r\n\r\n", 128, None).await.unwrap();
+        assert_eq!(head.len(), 104);
+        assert!(head.ends_with(b"head\r\n\r\n"));
+        assert!(head.starts_with(&[b'a'; 100][..]));
+        let rest = conn.read_some(4096, None).await.unwrap();
+        assert_eq!(rest, &[b'a'; 200][..]);
     }
 
     #[tokio::test]

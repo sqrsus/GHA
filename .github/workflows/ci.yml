@@ -1,0 +1,51 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  quality:
+    name: fmt / clippy / test (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      # Formatting first: it is the cheapest gate and its diff is the easiest
+      # to fix. `--check` exits non-zero on any drift, which fails the job.
+      - name: cargo fmt --check
+        run: cargo fmt --check
+      # Warnings as errors: the crate keeps a zero-warning baseline, so anything
+      # new must be justified in review rather than accumulated.
+      - name: cargo clippy --all-targets -- -D warnings
+        run: cargo clippy --all-targets -- -D warnings
+      # `--locked` fails when Cargo.toml and Cargo.lock drift apart, which is
+      # the usual source of "works on my machine" CI gaps.
+      - name: cargo test --locked
+        run: cargo test --locked
+
+  windows:
+    name: clippy / test / build (Windows)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      # The real target: the windows crate, the FFI surface and build.rs (which
+      # embeds the manifest through rc.exe in release) all have to compile here.
+      # Native MSVC clippy also lints the #[cfg(windows)] branches that a
+      # Linux-host clippy never compiles.
+      - name: cargo clippy --all-targets -- -D warnings
+        run: cargo clippy --all-targets -- -D warnings
+      # Debug profile skips resource embedding, so the test build stays fast.
+      - name: cargo test --locked
+        run: cargo test --locked
+      - name: cargo build --release
+        run: cargo build --release --locked

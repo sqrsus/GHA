@@ -13,30 +13,9 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  test:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
-        with:
-          components: clippy
-          targets: x86_64-pc-windows-gnu
-      # The core is platform-free, so the whole suite runs on the Linux host;
-      # `window.rs` is the only `#[cfg(windows)]` module.
-      - name: Test
-        run: cargo test --all-targets
-      - name: Clippy (host)
-        run: cargo clippy --all-targets -- -D warnings
-      # The windows-gnu target needs a mingw toolchain even to `check`: build
-      # scripts of the C dependencies (ring) compile their sources with
-      # `x86_64-w64-mingw32-gcc`, which a plain ubuntu runner does not ship.
-      - name: Install mingw for the windows-gnu target
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64 binutils-mingw-w64-x86-64
-      # Lints `src/window.rs` and the Windows-only branches, which a host-only
-      # clippy never compiles.
-      - name: Clippy (windows target)
-        run: cargo clippy --all-targets --target x86_64-pc-windows-gnu -- -D warnings
-
+  # Quality gates (fmt / clippy / test) live in ci.yml, which runs on every
+  # push and pull request; this workflow is the release pipeline and only
+  # builds and publishes.
   build:
     runs-on: windows-latest
     steps:
@@ -56,7 +35,7 @@ jobs:
 
   release:
     runs-on: ubuntu-latest
-    needs: [test, build]
+    needs: [build]
     permissions:
       contents: write
     steps:

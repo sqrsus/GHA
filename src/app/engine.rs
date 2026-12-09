@@ -119,14 +119,19 @@ pub struct Takeover {
 }
 
 impl Takeover {
-    /// `_take_over` , reordered so `state.json` is durable first.
+    /// Three-phase transaction: plan (read every snapshot) → journal (persist
+    /// the intent) → execute (apply the writes), committing the journal after
+    /// every stage. A crash at any point then leaves `state.json` describing
+    /// exactly which writes landed, which is what recovery needs to undo the
+    /// takeover precisely instead of guessing.
     fn begin(
         ports: &BTreeMap<String, u16>,
         preferred: Mode,
         domain_set: &DomainSet,
         log: LogFn,
     ) -> Self {
-        // Phase 1: read everything we might overwrite.
+        // Phase 1 (plan): read everything we might overwrite before a single
+        // write happens, so the journal describes the pre-takeover state.
         let override_value = syscfg::proxy_override_value();
         let pac = syscfg::proxy_snapshot();
         let git_available = syscfg::git_available();
@@ -162,9 +167,9 @@ impl Takeover {
             log,
         };
 
-        // Phase 2: persist the intent before touching anything (fix #2). If the
-        // state file cannot be written there is nothing to recover from, so the
-        // takeover is aborted and the system is left exactly as it was.
+        // Phase 2 (journal): persist the intent before touching anything. If
+        // the state file cannot be written there is nothing to recover from,
+        // so the takeover is aborted and the system is left exactly as it was.
         if let Err(error) = takeover.write_state(ports) {
             (takeover.log)(&format!(
                 "状态文件写入失败，放弃接管以保持系统原样：{error}"
@@ -172,7 +177,9 @@ impl Takeover {
             return takeover;
         }
 
-        // Phase 3: apply.
+        // Phase 3 (execute). Every stage below commits the journal right after
+        // its writes, so a crash between a write and the next state.json
+        // update still leaves recovery an accurate record.
         if preferred == Mode::Hosts {
             takeover.hosts_attempted = true;
             match syscfg::proxy_override_add(&domain_set.patterns()) {
@@ -182,9 +189,8 @@ impl Takeover {
                 Ok(()) => {
                     takeover.override_applied = true;
                     takeover.override_written = syscfg::proxy_override_value();
-                    // Refresh the state file now that the key really was
-                    // written, so a crash before restore knows whether to put a
-                    // value back or to delete the key.
+                    // Commit: a crash before this point must know the key really
+                    // was written, so recovery puts a value back or deletes.
                     if let Err(error) = takeover.write_state(ports) {
                         (takeover.log)(&format!(
                             "ProxyOverride 已写入，但状态文件更新失败：{error}"
@@ -208,6 +214,12 @@ impl Takeover {
                         syscfg::set_git_sslverify_per_url(Some("false"));
                         takeover.sslverify_applied = true;
                     }
+                    // Commit: without this, a crash right after a successful
+                    // hosts write leaves the block in the file with no record
+                    // that it has to come out again.
+                    if let Err(error) = takeover.write_state(ports) {
+                        (takeover.log)(&format!("hosts 已接管，但状态文件更新失败：{error}"));
+                    }
                     (takeover.log)("已接管 hosts");
                     return takeover;
                 }
@@ -215,6 +227,19 @@ impl Takeover {
                     (takeover.log)("hosts 写入失败，改用系统代理");
                     takeover.mode = Mode::Pac;
                     takeover.sslverify_urls.clear();
+                    // Cross-validation of the fallback: a failed write must not
+                    // leave our block behind half-written. If the block is
+                    // present anyway, strip it before switching to PAC; if the
+                    // strip also fails, record the block as applied so recovery
+                    // retries instead of losing it.
+                    if syscfg::hosts_applied() {
+                        if syscfg::restore_hosts() {
+                            (takeover.log)("hosts 残留块已清理");
+                        } else {
+                            (takeover.log)("hosts 残留块清理失败，按已接管状态记录");
+                            takeover.hosts_applied = true;
+                        }
+                    }
                 }
             }
         }
@@ -232,18 +257,27 @@ impl Takeover {
             ));
             return takeover;
         }
-        let pac_result = syscfg::apply_pac(&takeover.pac_url(ports));
+        let pac_url = takeover.pac_url(ports);
+        let pac_result = syscfg::apply_pac(&pac_url);
         if pac_result.all_ok() {
             takeover.pac_applied = true;
-            takeover.pac_url_written = Some(takeover.pac_url(ports));
+            takeover.pac_url_written = Some(pac_url);
         } else {
             takeover.pac_apply_result = Some(pac_result.clone());
             (takeover.log)("系统代理部分写入失败，正在回滚");
             syscfg::rollback_pac(&pac_result);
         }
+        // Commit: the journal must record which PAC values actually landed, so
+        // recovery can tell a partial apply from a clean one.
+        if let Err(error) = takeover.write_state(ports) {
+            (takeover.log)(&format!("系统代理已写入，但状态文件更新失败：{error}"));
+        }
         if git_available {
             syscfg::git_proxy_apply(*ports.get("proxy").unwrap_or(&config::PROXY_PORT_BASE));
             takeover.git_proxy_applied = true;
+            if let Err(error) = takeover.write_state(ports) {
+                (takeover.log)(&format!("git 代理已写入，但状态文件更新失败：{error}"));
+            }
         }
         takeover
     }
@@ -301,12 +335,7 @@ impl Takeover {
         // externally, preserve their value and log a conflict.
         if self.override_applied {
             let current = syscfg::proxy_override_value();
-            let still_ours = match (&self.override_written, &current) {
-                (Some(written), Some(current)) => current == written,
-                (None, None) => true, // we deleted the key, it's still absent
-                _ => false,
-            };
-            if still_ours {
+            if override_still_ours(&self.override_written, &current) {
                 let restored = match self.override_value.as_deref() {
                     Some(previous) => syscfg::proxy_override_set(previous),
                     None => syscfg::proxy_override_delete(),
@@ -372,6 +401,18 @@ impl Drop for Takeover {
     }
 }
 
+/// `still_ours` : whether the registry value still holds exactly what we
+/// wrote, which is what makes restoring safe. `(None, None)` means we
+/// deleted the key and it is still absent. Any other combination means the
+/// value was changed externally and must be preserved, not overwritten.
+fn override_still_ours(written: &Option<String>, current: &Option<String>) -> bool {
+    match (written, current) {
+        (Some(written), Some(current)) => current == written,
+        (None, None) => true, // we deleted the key, it's still absent
+        _ => false,
+    }
+}
+
 /// `recover_from_state` : undo whatever a killed instance left
 /// behind. Returns true when something actually needed repairing.
 pub fn recover_from_state() -> bool {
@@ -381,17 +422,18 @@ pub fn recover_from_state() -> bool {
     if syscfg::pid_alive(state.pid) {
         return false;
     }
+    // Validate the journal before acting on it: an unknown mode is suspicious
+    // (hand-edited or truncated file), but restore still runs — skipping would
+    // strand the system half-taken-over, which is the worse failure.
+    if state.mode != "hosts" && state.mode != "pac" {
+        eprintln!("gha: 状态文件模式未知（{}），仍按记录尝试还原", state.mode);
+    }
     let mut failures: Vec<String> = Vec::new();
     // Transactional restore for ProxyOverride: compare current value
     // with the exact value we wrote before restoring (#4).
     if state.override_applied {
         let current = syscfg::proxy_override_value();
-        let still_ours = match (&state.override_written, &current) {
-            (Some(written), Some(current)) => current == written,
-            (None, None) => true, // we deleted the key, it's still absent
-            _ => false,
-        };
-        if still_ours {
+        if override_still_ours(&state.override_written, &current) {
             if let Some(previous) = state.override_value.as_deref() {
                 if !syscfg::proxy_override_set(previous) {
                     failures.push("ProxyOverride 还原失败".to_string());
@@ -548,10 +590,13 @@ impl Engine {
             return Ok(());
         }
 
-        let mode = if syscfg::can_write_hosts() {
-            Mode::Hosts
-        } else {
-            Mode::Pac
+        // Probing hosts writability opens the hosts file, which is blocking
+        // filesystem I/O — it runs on a blocking thread instead of stalling a
+        // Tokio worker (#5). A failed probe (panic, join error) degrades to
+        // PAC mode, which never touches the file.
+        let mode = match tokio::task::spawn_blocking(syscfg::can_write_hosts).await {
+            Ok(true) => Mode::Hosts,
+            _ => Mode::Pac,
         };
 
         let endpoints = Endpoints::new();
@@ -806,5 +851,25 @@ mod tests {
     fn mode_names_match() {
         assert_eq!(Mode::Hosts.as_str(), "hosts");
         assert_eq!(Mode::Pac.as_str(), "pac");
+    }
+
+    #[test]
+    fn override_still_ours_compares_exactly() {
+        // The written value still in place: restoring is safe.
+        assert!(override_still_ours(
+            &Some("a;b".to_string()),
+            &Some("a;b".to_string())
+        ));
+        // We deleted the key and it is still absent: restoring means staying deleted.
+        assert!(override_still_ours(&None, &None));
+        // The value changed externally: preserve the user's change, do not restore.
+        assert!(!override_still_ours(
+            &Some("a;b".to_string()),
+            &Some("a".to_string())
+        ));
+        // We wrote a value but the key is gone again: somebody removed it.
+        assert!(!override_still_ours(&Some("a;b".to_string()), &None));
+        // We never wrote, but a value exists now: not ours to remove.
+        assert!(!override_still_ours(&None, &Some("a".to_string())));
     }
 }
