@@ -220,10 +220,20 @@ fn fail(message: &str) -> ! {
 fn find_sdk_rc() -> Option<String> {
     let mut roots: Vec<PathBuf> = Vec::new();
     if let Some(x86) = env_kit_root("ProgramFiles(x86)") {
-        roots.push(PathBuf::from(x86).join("Windows Kits").join("10").join("bin"));
+        roots.push(
+            PathBuf::from(x86)
+                .join("Windows Kits")
+                .join("10")
+                .join("bin"),
+        );
     }
     if let Some(x64) = env_kit_root("ProgramFiles") {
-        roots.push(PathBuf::from(x64).join("Windows Kits").join("10").join("bin"));
+        roots.push(
+            PathBuf::from(x64)
+                .join("Windows Kits")
+                .join("10")
+                .join("bin"),
+        );
     }
 
     let mut candidates: Vec<(String, PathBuf)> = Vec::new();

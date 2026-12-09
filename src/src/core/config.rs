@@ -1,4 +1,3 @@
-
 use std::collections::{HashMap, VecDeque};
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::PathBuf;
@@ -154,9 +153,9 @@ impl DomainConfig {
         self
     }
 
- /// — expand `@domain` / `@ipaddress` / `@random`.
- /// Returns `None` when SNI is disabled or the expansion is empty, which the
- /// caller maps to "send no SNI at all".
+    /// — expand `@domain` / `@ipaddress` / `@random`.
+    /// Returns `None` when SNI is disabled or the expansion is empty, which the
+    /// caller maps to "send no SNI at all".
     pub fn sni_for(&self, domain: &str, address: &str) -> Option<String> {
         if !self.tls_sni {
             return None;
@@ -187,8 +186,8 @@ impl DomainConfig {
 fn random_decimal() -> String {
     let mut bytes = [0u8; 4];
     if ring_rand(&mut bytes).is_err() {
- // Fallback keeps the function total; the value is only used as a
- // throwaway SNI obfuscator.
+        // Fallback keeps the function total; the value is only used as a
+        // throwaway SNI obfuscator.
         let nanos = std::time::SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
             .map(|d| d.subsec_nanos())
@@ -585,9 +584,9 @@ pub fn parse_hints(raw: Option<&str>) -> HashMap<String, Vec<String>> {
     };
     for (host, raw_value) in object {
         let name = normalize_host(host);
- // `raw.get("ips") or raw.get("ip")` — an empty `ips` falls
- // through to `ip`, so replicate the truthiness check rather than the
- // mere presence check.
+        // `raw.get("ips") or raw.get("ip")` — an empty `ips` falls
+        // through to `ip`, so replicate the truthiness check rather than the
+        // mere presence check.
         let value = match raw_value {
             serde_json::Value::Object(map) => {
                 let ips = map.get("ips").filter(|value| is_truthy(value));
@@ -741,9 +740,9 @@ mod tests {
         let set = DomainSet::new();
         assert!(set.matches("a.github.com"));
         assert!(!set.matches("a.b.github.com"));
- // A bare two-label domain is not covered by a `*.` rule...
+        // A bare two-label domain is not covered by a `*.` rule...
         assert!(!set.matches("githubassets.com"));
- // ...but its one-label-deeper child is.
+        // ...but its one-label-deeper child is.
         assert!(set.matches("github.githubassets.com"));
         assert!(set.matches("x.githubusercontent.com"));
     }
@@ -802,9 +801,9 @@ mod tests {
     fn patterns_are_sorted_by_specificity() {
         let set = DomainSet::new();
         let patterns = set.patterns();
- // "github.com" (2 segments) must come before the two-segment wildcards
- // only if it sorts first by the replaced-segment key; the real contract
- // is that a 3-segment rule always beats a 2-segment rule.
+        // "github.com" (2 segments) must come before the two-segment wildcards
+        // only if it sorts first by the replaced-segment key; the real contract
+        // is that a 3-segment rule always beats a 2-segment rule.
         let index_exact = patterns.iter().position(|p| p == "*.github.com");
         let index_api = patterns.iter().position(|p| p == "gist.github.com");
         assert!(index_api.unwrap() < index_exact.unwrap());

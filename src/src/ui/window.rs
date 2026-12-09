@@ -1,5 +1,5 @@
 //! The floating ball window: a layered Win32 window painted from the buffer
-//! [`crate::ball`] rasterises, plus the accelerator it fronts.
+//! [`crate::ui::ball`] rasterises, plus the accelerator it fronts.
 //! There is no GUI framework here — a window class, a message loop and
 //! `UpdateLayeredWindow`. The pixel buffer carries per-pixel alpha, so the
 //! window needs no frame to strip and no region to clip: the transparent parts
@@ -45,10 +45,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
-use crate::ball::{self, Geometry, Pixel, Renderer, Spin};
-use crate::config::DomainSet;
-use crate::engine::{self, Engine, Event, RunState, STOP_WATCHDOG};
-use crate::session::{self, Phase, RateMeter};
+use crate::app::engine::{self, Engine, Event, RunState, STOP_WATCHDOG};
+use crate::core::config::DomainSet;
+use crate::ui::ball::{self, Geometry, Pixel, Renderer, Spin};
+use crate::ui::session::{self, Phase, RateMeter};
 
 const CLASS_NAME: PCWSTR = w!("GhaFloatingBall");
 const WINDOW_NAME: PCWSTR = w!("GitHub一键加速");
@@ -70,9 +70,9 @@ const DEMO_RATE: f32 = 4.0 * 1024.0 * 1024.0;
 /// What `main` asks the front end for.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Options {
- /// Show the running ball spinning without starting the engine.
+    /// Show the running ball spinning without starting the engine.
     pub demo: bool,
- /// Close the window by itself, for the smoke test.
+    /// Close the window by itself, for the smoke test.
     pub selftest: bool,
 }
 
@@ -92,8 +92,8 @@ impl Surface {
         if width <= 0 || height <= 0 {
             return None;
         }
- // SAFETY: a screen DC is always available; every object created below
- // is owned by the returned Surface and released in Drop.
+        // SAFETY: a screen DC is always available; every object created below
+        // is owned by the returned Surface and released in Drop.
         unsafe {
             let screen = GetDC(None);
             if screen.is_invalid() {
@@ -109,8 +109,8 @@ impl Surface {
                 bmiHeader: BITMAPINFOHEADER {
                     biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
                     biWidth: width,
- // Negative height selects a top-down bitmap, so row 0 is the
- // top of the window and our buffer is in the obvious order.
+                    // Negative height selects a top-down bitmap, so row 0 is the
+                    // top of the window and our buffer is in the obvious order.
                     biHeight: -height,
                     biPlanes: 1,
                     biBitCount: 32,
@@ -149,8 +149,8 @@ impl Surface {
     fn write(&self, pixels: &[Pixel]) {
         let count = (self.width as usize) * (self.height as usize);
         debug_assert_eq!(pixels.len(), count);
- // SAFETY: the DIB owns `count` pixels and `pixels` has exactly that
- // many, so the copy stays inside both buffers.
+        // SAFETY: the DIB owns `count` pixels and `pixels` has exactly that
+        // many, so the copy stays inside both buffers.
         unsafe {
             std::ptr::copy_nonoverlapping(pixels.as_ptr(), self.bits, count.min(pixels.len()));
         }
@@ -168,8 +168,8 @@ impl Surface {
             SourceConstantAlpha: 255,
             AlphaFormat: AC_SRC_ALPHA as u8,
         };
- // SAFETY: `self.hdc` holds a valid DIB section of exactly `size`, and
- // `window` is a live layered window.
+        // SAFETY: `self.hdc` holds a valid DIB section of exactly `size`, and
+        // `window` is a live layered window.
         unsafe {
             let _ = UpdateLayeredWindow(
                 window,
@@ -188,7 +188,7 @@ impl Surface {
 
 impl Drop for Surface {
     fn drop(&mut self) {
- // SAFETY: undoing exactly what `new` did, in reverse order.
+        // SAFETY: undoing exactly what `new` did, in reverse order.
         unsafe {
             if !self.previous.is_invalid() {
                 SelectObject(self.hdc, self.previous);
@@ -207,8 +207,8 @@ struct Drag {
 }
 
 impl Drag {
- /// Movement past this many pixels is a drag rather than a click, which is
- /// what keeps a slightly shaky double click from moving the ball.
+    /// Movement past this many pixels is a drag rather than a click, which is
+    /// what keeps a slightly shaky double click from moving the ball.
     const THRESHOLD: i32 = 2;
 }
 
@@ -217,11 +217,11 @@ struct BallWindow {
     renderer: Renderer,
     surface: Surface,
     spin: Spin,
- /// When the last animation frame was produced.
+    /// When the last animation frame was produced.
     last_frame: Instant,
- /// Frame interval currently armed, 0 when no timer is running.
+    /// Frame interval currently armed, 0 when no timer is running.
     spin_interval: u32,
- /// Poll interval currently armed, 0 when no timer is running.
+    /// Poll interval currently armed, 0 when no timer is running.
     poll_interval: u32,
     demo: bool,
 
@@ -230,11 +230,11 @@ struct BallWindow {
     events_rx: UnboundedReceiver<Event>,
     engine: Option<Arc<Engine>>,
     phase: Phase,
- /// Notices are queued here by the event handler and by start-up checks so
- /// that nothing blocks on a modal dialog inside the message path.
+    /// Notices are queued here by the event handler and by start-up checks so
+    /// that nothing blocks on a modal dialog inside the message path.
     notice: Option<String>,
- /// Set while a message box owns the thread, so the timer cannot re-enter
- /// the poll and stack another dialog on top of it.
+    /// Set while a message box owns the thread, so the timer cannot re-enter
+    /// the poll and stack another dialog on top of it.
     dialog: bool,
 
     stop_deadline: Option<Instant>,
@@ -300,7 +300,7 @@ impl BallWindow {
     fn start(&mut self, window: HWND) {
         if !self.stale_checked {
             self.stale_checked = true;
-            if crate::syscfg::supported() {
+            if crate::system::syscfg::supported() {
                 let result = Arc::clone(&self.stale_result);
                 self.stale_thread = Some(std::thread::spawn(move || {
                     let recovered = engine::recover_from_state();
@@ -311,7 +311,7 @@ impl BallWindow {
         self.sync_timers(window);
     }
 
- /// The colour the ball should be wearing right now.
+    /// The colour the ball should be wearing right now.
     fn paint_color(&self) -> [u8; 3] {
         if self.demo || self.phase.is_active() {
             ball::ACTIVE_COLOR
@@ -320,7 +320,7 @@ impl BallWindow {
         }
     }
 
- /// Angular speed the ball should be heading for right now.
+    /// Angular speed the ball should be heading for right now.
     fn target(&self) -> f32 {
         if self.demo {
             ball::spin_target_for(DEMO_RATE)
@@ -337,7 +337,7 @@ impl BallWindow {
         self.surface.present(window);
     }
 
- /// Repaint only when the ball's colour actually changed.
+    /// Repaint only when the ball's colour actually changed.
     fn set_phase(&mut self, window: HWND, phase: Phase) {
         if self.phase == phase {
             return;
@@ -352,7 +352,7 @@ impl BallWindow {
     }
 
     fn start_boost(&mut self, window: HWND) {
-        if !crate::syscfg::supported() {
+        if !crate::system::syscfg::supported() {
             self.notice = Some("自动接管系统设置目前只支持 Windows。".to_string());
             return;
         }
@@ -363,8 +363,8 @@ impl BallWindow {
             return;
         };
         self.set_phase(window, Phase::Starting);
- // Fresh counters: do not let the previous session's total spike the
- // spin meter on the first frame.
+        // Fresh counters: do not let the previous session's total spike the
+        // spin meter on the first frame.
         self.rate.reset();
 
         let engine = Engine::new(
@@ -390,7 +390,7 @@ impl BallWindow {
         }
     }
 
- /// Double click and the menu's first item do the same thing.
+    /// Double click and the menu's first item do the same thing.
     fn toggle_boost(&mut self, window: HWND) {
         if !self.phase.is_settled() {
             return;
@@ -416,8 +416,8 @@ impl BallWindow {
     }
 
     fn on_event(&mut self, window: HWND, event: Event) {
- // Events from an earlier run must not touch the current one: the uid
- // filter drops everything that outlived its engine.
+        // Events from an earlier run must not touch the current one: the uid
+        // filter drops everything that outlived its engine.
         let Some(current) = self.engine.as_ref().map(|engine| engine.uid) else {
             return;
         };
@@ -442,8 +442,8 @@ impl BallWindow {
                     self.set_phase(window, Phase::Idle);
                 }
             },
- // Warm-up counters, the takeover summary and log lines had a home
- // in the removed window; the ball has nowhere to put them.
+            // Warm-up counters, the takeover summary and log lines had a home
+            // in the removed window; the ball has nowhere to put them.
             Event::Warmup { .. } | Event::Takeover { .. } | Event::Log { .. } => {}
             Event::Resolved { .. } => {}
         }
@@ -458,7 +458,7 @@ impl BallWindow {
         }
     }
 
- /// Feed the meter the proxy's cumulative byte counters.
+    /// Feed the meter the proxy's cumulative byte counters.
     fn sample_rate(&mut self, now: Instant) {
         let total = self
             .engine
@@ -473,7 +473,7 @@ impl BallWindow {
     }
 
     /// One animation step: ease the speed towards the target, redraw, and keep
- /// the timer alive only while something is actually moving.
+    /// the timer alive only while something is actually moving.
     fn step_spin(&mut self, window: HWND) {
         let now = Instant::now();
         let dt = (now - self.last_frame).as_secs_f32();
@@ -481,18 +481,18 @@ impl BallWindow {
         let was_visible = self.spin.visible();
         self.spin.advance(dt, self.target());
         if self.spin.visible() || was_visible {
- // The final still frame goes out too, so the seams are erased.
+            // The final still frame goes out too, so the seams are erased.
             self.repaint(window);
         }
         self.sync_timers(window);
     }
 
- /// One poll of everything the ball does not get told about: engine events,
- /// throughput, the stop watchdog and the smoke test.
- /// It deliberately does *not* advance or draw the animation. The spin timer
- /// owns every frame; stepping here as well used to redraw the seams at the
- /// poll rate on top of the animation timer, so a spinning ball rendered
- /// about 72 frames a second instead of 62 for no visible gain.
+    /// One poll of everything the ball does not get told about: engine events,
+    /// throughput, the stop watchdog and the smoke test.
+    /// It deliberately does *not* advance or draw the animation. The spin timer
+    /// owns every frame; stepping here as well used to redraw the seams at the
+    /// poll rate on top of the animation timer, so a spinning ball rendered
+    /// about 72 frames a second instead of 62 for no visible gain.
     fn poll(&mut self, window: HWND) {
         if self.dialog {
             return;
@@ -535,9 +535,9 @@ impl BallWindow {
         self.sync_timers(window);
     }
 
- /// Something worth watching: the engine, a transition in flight, or the
- /// self-test's deadline. A settled idle ball passes nothing and keeps no
- /// timer, which is why it measures as zero CPU.
+    /// Something worth watching: the engine, a transition in flight, or the
+    /// self-test's deadline. A settled idle ball passes nothing and keeps no
+    /// timer, which is why it measures as zero CPU.
     fn needs_poll(&self) -> bool {
         self.engine.is_some() || self.selftest_deadline.is_some() || !self.phase.is_settled()
     }
@@ -548,10 +548,10 @@ impl BallWindow {
         } else {
             self.disarm_poll(window);
         }
- // The spin timer is now the only thing that advances the animation, so
- // it has to be armed by the *target* as well as by the current speed:
- // a ball stopped at zero that is asked to turn would otherwise wait for
- // a frame that never comes. (The poll used to supply that first step.)
+        // The spin timer is now the only thing that advances the animation, so
+        // it has to be armed by the *target* as well as by the current speed:
+        // a ball stopped at zero that is asked to turn would otherwise wait for
+        // a frame that never comes. (The poll used to supply that first step.)
         match ball::frame_interval_ms(self.spin.speed, self.target()) {
             Some(interval) => self.arm_spin(window, interval),
             None => self.disarm_spin(window),
@@ -562,7 +562,7 @@ impl BallWindow {
         if self.spin_interval == interval {
             return;
         }
- // SAFETY: `window` is a live window owned by this process.
+        // SAFETY: `window` is a live window owned by this process.
         if unsafe { SetTimer(Some(window), TIMER_SPIN, interval, None) } != 0 {
             self.spin_interval = interval;
         }
@@ -572,7 +572,7 @@ impl BallWindow {
         if self.spin_interval == 0 {
             return;
         }
- // SAFETY: killing the timer this window owns.
+        // SAFETY: killing the timer this window owns.
         unsafe {
             let _ = KillTimer(Some(window), TIMER_SPIN);
         }
@@ -583,7 +583,7 @@ impl BallWindow {
         if self.poll_interval == interval {
             return;
         }
- // SAFETY: same as `arm_spin`.
+        // SAFETY: same as `arm_spin`.
         if unsafe { SetTimer(Some(window), TIMER_POLL, interval, None) } != 0 {
             self.poll_interval = interval;
         }
@@ -593,14 +593,14 @@ impl BallWindow {
         if self.poll_interval == 0 {
             return;
         }
- // SAFETY: same as `disarm_spin`.
+        // SAFETY: same as `disarm_spin`.
         unsafe {
             let _ = KillTimer(Some(window), TIMER_POLL);
         }
         self.poll_interval = 0;
     }
 
- /// Rebuild for a new DPI. Returns the new window edge in physical pixels.
+    /// Rebuild for a new DPI. Returns the new window edge in physical pixels.
     fn retune(&mut self, window: HWND, scale: f32) -> i32 {
         let geometry = Geometry::for_scale(scale);
         let edge = geometry.size as i32;
@@ -620,7 +620,7 @@ impl BallWindow {
     fn begin_drag(&mut self, window: HWND) {
         let mut cursor = POINT::default();
         let mut rect = RECT::default();
- // SAFETY: both calls only read state and take valid out-pointers.
+        // SAFETY: both calls only read state and take valid out-pointers.
         let ready = unsafe {
             GetCursorPos(&mut cursor).is_ok() && GetWindowRect(window, &mut rect).is_ok()
         };
@@ -631,23 +631,23 @@ impl BallWindow {
             cursor,
             origin: (rect.left, rect.top),
         });
- // SAFETY: capture is released in `end_drag`, which every button path
- // reaches.
+        // SAFETY: capture is released in `end_drag`, which every button path
+        // reaches.
         unsafe {
             SetCapture(window);
         }
     }
 
- /// Move the window with the pointer. Deliberately not
- /// `WM_NCLBUTTONDOWN`/`HTCAPTION`: handing the drag to the window manager
- /// runs its own modal loop, which swallows the `WM_LBUTTONDBLCLK` the
- /// ball's toggle depends on.
+    /// Move the window with the pointer. Deliberately not
+    /// `WM_NCLBUTTONDOWN`/`HTCAPTION`: handing the drag to the window manager
+    /// runs its own modal loop, which swallows the `WM_LBUTTONDBLCLK` the
+    /// ball's toggle depends on.
     fn drag_to(&mut self, window: HWND) {
         let Some(drag) = self.drag.as_ref() else {
             return;
         };
         let mut cursor = POINT::default();
- // SAFETY: reading the pointer position.
+        // SAFETY: reading the pointer position.
         if unsafe { GetCursorPos(&mut cursor) }.is_err() {
             return;
         }
@@ -657,8 +657,8 @@ impl BallWindow {
             return;
         }
         let (x, y) = (drag.origin.0 + dx, drag.origin.1 + dy);
- // SAFETY: repositioning our own window; the size and the Z-order stay
- // as they are, so the ball remains always-on-top.
+        // SAFETY: repositioning our own window; the size and the Z-order stay
+        // as they are, so the ball remains always-on-top.
         unsafe {
             let _ = SetWindowPos(
                 window,
@@ -672,21 +672,21 @@ impl BallWindow {
         }
     }
 
- /// Ends a left-button press. The spot the ball was dropped at is not
- /// recorded: the next start puts it back in the corner of the work area, so
- /// the ball cannot be lost on a monitor that has since been unplugged.
+    /// Ends a left-button press. The spot the ball was dropped at is not
+    /// recorded: the next start puts it back in the corner of the work area, so
+    /// the ball cannot be lost on a monitor that has since been unplugged.
     fn end_drag(&mut self) {
         if self.drag.take().is_none() {
             return;
         }
- // SAFETY: paired with the SetCapture in `begin_drag`.
+        // SAFETY: paired with the SetCapture in `begin_drag`.
         unsafe {
             let _ = ReleaseCapture();
         }
     }
 
- /// Right click: a native popup menu, so it can extend past the 56 px window
- /// instead of being clipped by it.
+    /// Right click: a native popup menu, so it can extend past the 56 px window
+    /// instead of being clipped by it.
     fn open_menu(&mut self, window: HWND) {
         self.end_drag();
         let action = popup_menu(window, session::toggle_label(self.phase));
@@ -698,8 +698,8 @@ impl BallWindow {
         }
     }
 
- /// Exit from the menu. Stopping the accelerator is the part that needs a
- /// confirmation, because it silently changes the system proxy settings.
+    /// Exit from the menu. Stopping the accelerator is the part that needs a
+    /// confirmation, because it silently changes the system proxy settings.
     fn request_exit(&mut self, window: HWND) {
         if self.engine.is_some() && !self.confirm(window, "加速仍在运行，退出会停止加速。继续？")
         {
@@ -713,9 +713,9 @@ impl BallWindow {
         self.notice = None;
         if let Some(engine) = self.engine.as_ref() {
             engine.stop();
- // Give the engine a moment to put the system settings back before
- // the process goes away. Pumping the queue here keeps the ball
- // painted and lets the engine's events land.
+            // Give the engine a moment to put the system settings back before
+            // the process goes away. Pumping the queue here keeps the ball
+            // painted and lets the engine's events land.
             let deadline = Instant::now() + EXIT_GRACE;
             while Instant::now() < deadline {
                 self.drain_events(window);
@@ -725,20 +725,20 @@ impl BallWindow {
                 std::thread::sleep(Duration::from_millis(50));
             }
         }
- // SAFETY: tearing down our own window ends the message loop through
- // the WM_DESTROY path.
+        // SAFETY: tearing down our own window ends the message loop through
+        // the WM_DESTROY path.
         unsafe {
             let _ = DestroyWindow(window);
         }
     }
 
- /// The ball has no window to show errors in, so notices are message boxes
- /// owned by it, which keeps them above an always-on-top ball.
+    /// The ball has no window to show errors in, so notices are message boxes
+    /// owned by it, which keeps them above an always-on-top ball.
     fn notify(&mut self, window: HWND, text: &str) {
         let body = HSTRING::from(text);
         let caption = HSTRING::from("GitHub一键加速");
         self.dialog = true;
- // SAFETY: a message box owned by our window, dismissed by the user.
+        // SAFETY: a message box owned by our window, dismissed by the user.
         unsafe {
             MessageBoxW(
                 Some(window),
@@ -750,13 +750,13 @@ impl BallWindow {
         self.dialog = false;
     }
 
- /// Yes/no prompt. The default button is 「否」 so an accidental Enter keeps
- /// the app alive.
+    /// Yes/no prompt. The default button is 「否」 so an accidental Enter keeps
+    /// the app alive.
     fn confirm(&mut self, window: HWND, text: &str) -> bool {
         let body = HSTRING::from(text);
         let caption = HSTRING::from("GitHub一键加速");
         self.dialog = true;
- // SAFETY: as above; the answer drives a plain boolean.
+        // SAFETY: as above; the answer drives a plain boolean.
         let answer = unsafe {
             MessageBoxW(
                 Some(window),
@@ -772,9 +772,9 @@ impl BallWindow {
 
 impl Drop for BallWindow {
     fn drop(&mut self) {
- // A window destroyed by the system (log-off, session end) never went
- // through `exit_now`; make sure the system settings do not keep the
- // state of a run that is gone.
+        // A window destroyed by the system (log-off, session end) never went
+        // through `exit_now`; make sure the system settings do not keep the
+        // state of a run that is gone.
         if let Some(engine) = self.engine.as_ref() {
             engine.stop();
         }
@@ -798,9 +798,9 @@ const CMD_QUIT: usize = 3;
 /// foreground once the user works elsewhere. Without this the popup menu is
 /// created but never painted nor dismissible.
 fn force_foreground(window: HWND) {
- // SAFETY: attaching to the foreground thread's input queue is the
- // documented way around that restriction, and it is detached again before
- // returning.
+    // SAFETY: attaching to the foreground thread's input queue is the
+    // documented way around that restriction, and it is detached again before
+    // returning.
     unsafe {
         if GetForegroundWindow() == window {
             return;
@@ -826,11 +826,11 @@ fn force_foreground(window: HWND) {
 /// `TrackPopupMenu` runs its own modal loop, so this blocks until the menu
 /// closes — which is exactly what the message handler wants.
 fn popup_menu(window: HWND, toggle_label: &str) -> Option<MenuAction> {
- // SAFETY: the menu is created and destroyed here; `TrackPopupMenu` is a
- // documented modal call and touches only our window.
+    // SAFETY: the menu is created and destroyed here; `TrackPopupMenu` is a
+    // documented modal call and touches only our window.
     unsafe {
         let menu = CreatePopupMenu().ok()?;
- // The label must outlive the `AppendMenuW` call that copies it.
+        // The label must outlive the `AppendMenuW` call that copies it.
         let toggle: HSTRING = HSTRING::from(toggle_label);
         let _ = AppendMenuW(menu, MF_STRING, CMD_TOGGLE, PCWSTR(toggle.as_ptr()));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
@@ -839,9 +839,9 @@ fn popup_menu(window: HWND, toggle_label: &str) -> Option<MenuAction> {
 
         let mut point = POINT::default();
         let _ = GetCursorPos(&mut point);
- // The menu is its own top-level window: with the ball as foreground
- // window it closes when the user clicks elsewhere, which otherwise
- // silently fails for a never-activated popup.
+        // The menu is its own top-level window: with the ball as foreground
+        // window it closes when the user clicks elsewhere, which otherwise
+        // silently fails for a never-activated popup.
         force_foreground(window);
         let chosen = TrackPopupMenu(
             menu,
@@ -853,7 +853,7 @@ fn popup_menu(window: HWND, toggle_label: &str) -> Option<MenuAction> {
             None,
         );
         let _ = DestroyMenu(menu);
- // Documented fix for the menu refusing to close on an outside click.
+        // Documented fix for the menu refusing to close on an outside click.
         let _ = PostMessageW(Some(window), WM_NULL, WPARAM(0), LPARAM(0));
         match chosen.0 as usize {
             CMD_TOGGLE => Some(MenuAction::Toggle),
@@ -868,8 +868,8 @@ fn popup_menu(window: HWND, toggle_label: &str) -> Option<MenuAction> {
 fn open_url(url: &str) {
     let verb = HSTRING::from("open");
     let file = HSTRING::from(url);
- // SAFETY: `ShellExecuteW` takes owned strings and returns a shell handle
- // that is not used here.
+    // SAFETY: `ShellExecuteW` takes owned strings and returns a shell handle
+    // that is not used here.
     unsafe {
         let _ = ShellExecuteW(
             None,
@@ -890,10 +890,10 @@ fn open_url(url: &str) {
 /// than `SPI_GETWORKAREA` — is also what makes this correct on a multi-monitor
 /// desktop, where the primary monitor's origin need not be (0, 0).
 fn work_area() -> (i32, i32, i32, i32) {
- // SAFETY: `MonitorFromPoint` only reads its argument and the returned
- // handle; `GetMonitorInfoW` fills a live, correctly sized MONITORINFO.
- // MONITOR_DEFAULTTOPRIMARY always yields a handle, even on a session with
- // no display attached.
+    // SAFETY: `MonitorFromPoint` only reads its argument and the returned
+    // handle; `GetMonitorInfoW` fills a live, correctly sized MONITORINFO.
+    // MONITOR_DEFAULTTOPRIMARY always yields a handle, even on a session with
+    // no display attached.
     unsafe {
         let monitor = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
         let mut info = MONITORINFO {
@@ -924,14 +924,14 @@ unsafe fn hit_test(window: HWND, lparam: LPARAM) -> LRESULT {
     }
     let center_x = (rect.left + rect.right) as f32 * 0.5;
     let center_y = (rect.top + rect.bottom) as f32 * 0.5;
- // One pixel of slack so the very edge of the sphere stays clickable.
+    // One pixel of slack so the very edge of the sphere stays clickable.
     let radius = (rect.right - rect.left) as f32 * 0.5 - 0.5;
     let dx = x as f32 - center_x;
     let dy = y as f32 - center_y;
     if dx * dx + dy * dy <= radius * radius {
         LRESULT(HTCLIENT as isize)
     } else {
- // Let the message fall through to the window below the ball.
+        // Let the message fall through to the window below the ball.
         LRESULT(HTTRANSPARENT as isize)
     }
 }
@@ -945,8 +945,8 @@ fn build_runtime() -> Option<tokio::runtime::Runtime> {
 
 /// Show the ball and pump messages until the window closes.
 pub fn run(options: Options) -> ExitCode {
- // Preview mode spins a hard-coded rate and never starts the engine, so it
- // does not need a runtime at all.
+    // Preview mode spins a hard-coded rate and never starts the engine, so it
+    // does not need a runtime at all.
     let runtime = if options.demo {
         None
     } else {
@@ -958,16 +958,16 @@ pub fn run(options: Options) -> ExitCode {
     let handle = runtime.as_ref().map(|runtime| runtime.handle().clone());
     let (events_tx, events_rx) = mpsc::unbounded_channel();
 
- // SAFETY: this is the GUI thread; the instance handle and the class are
- // process-wide and stay alive for the whole message loop.
+    // SAFETY: this is the GUI thread; the instance handle and the class are
+    // process-wide and stay alive for the whole message loop.
     unsafe {
         let instance = match GetModuleHandleW(None) {
             Ok(module) => module,
             Err(_) => return ExitCode::FAILURE,
         };
         let class = WNDCLASSW {
- // CS_DBLCLKS makes the system send WM_LBUTTONDBLCLK using the
- // user's own double-click interval, instead of us guessing 400 ms.
+            // CS_DBLCLKS makes the system send WM_LBUTTONDBLCLK using the
+            // user's own double-click interval, instead of us guessing 400 ms.
             style: CS_DBLCLKS,
             lpfnWndProc: Some(window_proc),
             hInstance: HINSTANCE::from(instance),
@@ -982,17 +982,17 @@ pub fn run(options: Options) -> ExitCode {
         let scale = GetDpiForSystem() as f32 / 96.0;
         let geometry = Geometry::for_scale(scale);
         let edge = geometry.size as i32;
- // Always the bottom-right corner of the primary monitor's work area.
- // Nothing is remembered, so a monitor that was unplugged, rearranged or
- // rescaled since the last run cannot leave the ball off-screen; asking
- // the monitor for `rcWork` (rather than SPI_GETWORKAREA) also keeps it
- // above the taskbar wherever the taskbar happens to be docked.
+        // Always the bottom-right corner of the primary monitor's work area.
+        // Nothing is remembered, so a monitor that was unplugged, rearranged or
+        // rescaled since the last run cannot leave the ball off-screen; asking
+        // the monitor for `rcWork` (rather than SPI_GETWORKAREA) also keeps it
+        // above the taskbar wherever the taskbar happens to be docked.
         let (x, y) = geometry.default_origin(work_area(), ball::edge_margin(scale));
 
         let created = CreateWindowExW(
- // LAYERED gives per-pixel alpha, TOOLWINDOW keeps it off the
- // taskbar and out of Alt+Tab, NOACTIVATE stops it stealing focus
- // from whatever the user is doing.
+            // LAYERED gives per-pixel alpha, TOOLWINDOW keeps it off the
+            // taskbar and out of Alt+Tab, NOACTIVATE stops it stealing focus
+            // from whatever the user is doing.
             WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
             CLASS_NAME,
             WINDOW_NAME,
@@ -1023,7 +1023,7 @@ pub fn run(options: Options) -> ExitCode {
             GWLP_USERDATA,
             Box::into_raw(Box::new(ball)) as isize,
         );
- // Timers may only be armed once GWLP_USERDATA holds the state.
+        // Timers may only be armed once GWLP_USERDATA holds the state.
         if let Some(ball) = ball_at(window) {
             (*ball).start(window);
         }
@@ -1050,7 +1050,7 @@ pub fn run(options: Options) -> ExitCode {
         }
     }
 
- // Give the engine a moment to finish restoring the system settings.
+    // Give the engine a moment to finish restoring the system settings.
     if let Some(runtime) = runtime {
         runtime.shutdown_timeout(Duration::from_secs(3));
     }
@@ -1075,15 +1075,15 @@ unsafe extern "system" fn window_proc(
 ) -> LRESULT {
     let state = ball_at(window);
     match message {
- // A layered window never paints through WM_PAINT: the compositor
- // already has the pixels we pushed. Claim the message to stop the
- // system from generating a repaint storm.
+        // A layered window never paints through WM_PAINT: the compositor
+        // already has the pixels we pushed. Claim the message to stop the
+        // system from generating a repaint storm.
         WM_ERASEBKGND => LRESULT(1),
         WM_PAINT => {
             let _ = ValidateRect(Some(window), None);
             LRESULT(0)
         }
- // Clicks outside the sphere belong to the window underneath.
+        // Clicks outside the sphere belong to the window underneath.
         WM_NCHITTEST => hit_test(window, lparam),
         WM_TIMER => {
             if let Some(ball) = state {
@@ -1114,8 +1114,8 @@ unsafe extern "system" fn window_proc(
             }
             LRESULT(0)
         }
- // The second press of a double click arrives as this message, not as
- // another WM_LBUTTONDOWN, so it is the toggle's trigger.
+        // The second press of a double click arrives as this message, not as
+        // another WM_LBUTTONDOWN, so it is the toggle's trigger.
         WM_LBUTTONDBLCLK => {
             if let Some(ball) = state {
                 (*ball).end_drag();

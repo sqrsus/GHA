@@ -22,13 +22,22 @@ pub const END_MARK: &str = "# ghx end";
 pub const CONFLICT_MARK: &str = "# ghx: ";
 pub const CRLF: &str = "\r\n";
 
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug)]
 pub enum HostsError {
-    #[error("没有写入 hosts 的权限，请以管理员身份运行")]
     Permission,
-    #[error("写入 hosts 失败：{0}")]
     Io(String),
 }
+
+impl std::fmt::Display for HostsError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            HostsError::Permission => write!(f, "没有写入 hosts 的权限，请以管理员身份运行"),
+            HostsError::Io(msg) => write!(f, "写入 hosts 失败：{msg}"),
+        }
+    }
+}
+
+impl std::error::Error for HostsError {}
 
 /// `supported` — the takeover paths are Windows-only.
 pub const fn supported() -> bool {
@@ -41,48 +50,37 @@ pub fn hosts_path() -> PathBuf {
 }
 
 pub fn state_file() -> PathBuf {
-    crate::config::home_dir().join("state.json")
+    crate::core::config::home_dir().join("state.json")
 }
 
 // ---------------------------------------------------------------------------
 // hosts
 // ---------------------------------------------------------------------------
 
-/// `_read_hosts` : decode with the original encoding so the
-/// rewrite does not silently mangle non-ASCII comments.
+/// `_read_hosts` : decode as UTF-8 (with BOM detection), fall back to
+/// lossy UTF-8 for legacy encodings. Hosts entries (IP/domain) are always
+/// ASCII; only comments may use non-ASCII, which lossy decoding preserves
+/// as best-effort without a large encoding table.
 pub fn read_hosts() -> Result<(String, &'static str), HostsError> {
     let raw = std::fs::read(hosts_path()).map_err(|error| HostsError::Io(error.to_string()))?;
     if raw.starts_with(&[0xEF, 0xBB, 0xBF]) {
         return Ok((String::from_utf8_lossy(&raw[3..]).into_owned(), "utf-8"));
     }
-    for encoding in ["utf-8", "gbk", "cp1252"] {
-        if let Ok(text) = decode(&raw, encoding) {
-            return Ok((text, encoding));
-        }
+    match std::str::from_utf8(&raw) {
+        Ok(text) => Ok((text.to_string(), "utf-8")),
+        Err(_) => Ok((String::from_utf8_lossy(&raw).into_owned(), "utf-8")),
     }
-    Ok((String::from_utf8_lossy(&raw).into_owned(), "cp1252"))
 }
 
+fn encode(text: &str, _encoding: &str) -> Vec<u8> {
+    text.as_bytes().to_vec()
+}
+
+#[allow(dead_code)]
 fn decode(raw: &[u8], encoding: &str) -> Result<String, ()> {
     match encoding {
         "utf-8" => std::str::from_utf8(raw).map(str::to_string).map_err(|_| ()),
-        "gbk" => {
-            let (text, _, replaced) = encoding_rs::GBK.decode(raw);
-            if replaced {
-                Err(())
-            } else {
-                Ok(text.into_owned())
-            }
-        }
-        _ => Ok(encoding_rs::WINDOWS_1252.decode(raw).0.into_owned()),
-    }
-}
-
-fn encode(text: &str, encoding: &str) -> Vec<u8> {
-    match encoding {
-        "utf-8" => text.as_bytes().to_vec(),
-        "gbk" => encoding_rs::GBK.encode(text).0.into_owned(),
-        _ => encoding_rs::WINDOWS_1252.encode(text).0.into_owned(),
+        _ => std::str::from_utf8(raw).map(str::to_string).map_err(|_| ()),
     }
 }
 
@@ -135,7 +133,7 @@ fn strip_block(lines: Vec<String>) -> (Vec<String>, bool) {
     (out, found)
 }
 
-fn is_conflicting(line: &str, domain_set: &crate::config::DomainSet) -> bool {
+fn is_conflicting(line: &str, domain_set: &crate::core::config::DomainSet) -> bool {
     let stripped = line.trim();
     if stripped.is_empty() || stripped.starts_with('#') {
         return false;
@@ -154,7 +152,7 @@ fn is_conflicting(line: &str, domain_set: &crate::config::DomainSet) -> bool {
 /// `apply_hosts` — write the managed block.
 pub fn apply_hosts(
     domains: &[&str],
-    domain_set: &crate::config::DomainSet,
+    domain_set: &crate::core::config::DomainSet,
 ) -> Result<bool, HostsError> {
     if !supported() {
         return Ok(false);
@@ -995,7 +993,7 @@ mod tests {
 
     #[test]
     fn conflict_detection_ignores_comments_and_short_lines() {
-        let set = crate::config::DomainSet::new();
+        let set = crate::core::config::DomainSet::new();
         assert!(is_conflicting("1.2.3.4 github.com", &set));
         assert!(is_conflicting("1.2.3.4\traw.githubusercontent.com", &set));
         assert!(!is_conflicting("# 1.2.3.4 github.com", &set));
@@ -1012,15 +1010,15 @@ mod tests {
     }
 
     #[test]
-    fn gbk_round_trips() {
+    fn utf8_round_trips() {
         let text = "# 注释\r\n127.0.0.1 github.com\r\n";
-        let bytes = encode(text, "gbk");
-        assert_eq!(decode(&bytes, "gbk").unwrap(), text);
+        let bytes = encode(text, "utf-8");
+        assert_eq!(String::from_utf8(bytes).unwrap(), text);
     }
 
     #[test]
-    fn utf8_wins_over_gbk_for_ascii() {
-        assert_eq!(decode(b"plain", "utf-8").unwrap(), "plain");
+    fn utf8_decode_rejects_invalid() {
+        assert!(decode(b"plain", "utf-8").is_ok());
         assert!(decode(&[0xFF, 0xFE, 0x00], "utf-8").is_err());
     }
 

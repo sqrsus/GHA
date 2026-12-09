@@ -128,7 +128,7 @@ pub struct Geometry {
 }
 
 impl Geometry {
- /// Layout for a window at `scale` (1.0 == 96 dpi).
+    /// Layout for a window at `scale` (1.0 == 96 dpi).
     pub fn for_scale(scale: f32) -> Self {
         let scale = if scale.is_finite() && scale > 0.0 {
             scale
@@ -149,12 +149,12 @@ impl Geometry {
         self.radius * HALO_SCALE
     }
 
- /// Top-left corner that puts the ball in the bottom-right corner of the
- /// work area, `margin` in from each edge. The work area already stops at
- /// the taskbar, so the ball lands just above it.
- /// Every bound is floored at the work area's origin: a work area smaller
- /// than the ball would otherwise turn the clamp into a negative position,
- /// which is off-screen on the primary monitor (it starts at 0, 0).
+    /// Top-left corner that puts the ball in the bottom-right corner of the
+    /// work area, `margin` in from each edge. The work area already stops at
+    /// the taskbar, so the ball lands just above it.
+    /// Every bound is floored at the work area's origin: a work area smaller
+    /// than the ball would otherwise turn the clamp into a negative position,
+    /// which is off-screen on the primary monitor (it starts at 0, 0).
     pub fn default_origin(&self, work: (i32, i32, i32, i32), margin: i32) -> (i32, i32) {
         let (left, top, right, bottom) = work;
         let size = self.size as i32;
@@ -172,15 +172,15 @@ pub struct Spin {
 }
 
 impl Spin {
- /// Whether anything is drawn on the surface at all.
+    /// Whether anything is drawn on the surface at all.
     pub fn visible(&self) -> bool {
         self.speed > SPIN_STOP_RAD_PER_SEC
     }
 
- /// Ease the speed towards `target` (rad/s) over `dt` seconds and carry the
- /// angle along. The approach is exponential with an asymmetric rate, so
- /// the ball picks up immediately but takes its time to coast down; that is
- /// what makes a burst of traffic feel like momentum instead of a toggle.
+    /// Ease the speed towards `target` (rad/s) over `dt` seconds and carry the
+    /// angle along. The approach is exponential with an asymmetric rate, so
+    /// the ball picks up immediately but takes its time to coast down; that is
+    /// what makes a burst of traffic feel like momentum instead of a toggle.
     pub fn advance(&mut self, dt: f32, target: f32) {
         let dt = if dt.is_finite() {
             dt.clamp(0.0, 0.1)
@@ -226,22 +226,22 @@ pub fn spin_target_for(bytes_per_sec: f32) -> f32 {
 pub struct Renderer {
     geometry: Geometry,
     albedo: [u8; 3],
- /// Halo + shaded body + lit rim, premultiplied.
+    /// Halo + shaded body + lit rim, premultiplied.
     body: Vec<Pixel>,
- /// The frame last handed out, valid for the current `Spin`.
+    /// The frame last handed out, valid for the current `Spin`.
     frame: Vec<Pixel>,
- /// Per-pixel coverage of the dark groove and its lit side, 0..1.
+    /// Per-pixel coverage of the dark groove and its lit side, 0..1.
     groove: Vec<f32>,
     sheen: Vec<f32>,
- /// Every pixel the previous frame's seams touched, groove and lit side
- /// together. The next frame puts exactly these back, which is what keeps a
- /// frame proportional to the seam area instead of to the whole canvas.
+    /// Every pixel the previous frame's seams touched, groove and lit side
+    /// together. The next frame puts exactly these back, which is what keeps a
+    /// frame proportional to the seam area instead of to the whole canvas.
     touched: Vec<u32>,
- /// The pixels this frame's lit side and groove wrote, so composition can
- /// visit them instead of scanning the frame.
+    /// The pixels this frame's lit side and groove wrote, so composition can
+    /// visit them instead of scanning the frame.
     lit: Vec<u32>,
     dark: Vec<u32>,
- /// Reused point list for one meridian run.
+    /// Reused point list for one meridian run.
     run: Vec<(f32, f32)>,
 }
 
@@ -271,18 +271,18 @@ impl Renderer {
         self.albedo
     }
 
- /// The static body, without seams.
+    /// The static body, without seams.
     pub fn snapshot(&self) -> &[Pixel] {
         &self.body
     }
 
- /// The frame for a given rotation. Idle frames share the cached body, so a
- /// still ball costs no work at all.
- /// An animated frame only touches the pixels that carry a seam: the
- /// previous frame's are put back, the new ones are composed. Copying the
- /// whole body and scanning the whole canvas instead would make a 56 px ball
- /// and a 512 px one pay the same per-pixel overhead for a few hundred
- /// seam pixels.
+    /// The frame for a given rotation. Idle frames share the cached body, so a
+    /// still ball costs no work at all.
+    /// An animated frame only touches the pixels that carry a seam: the
+    /// previous frame's are put back, the new ones are composed. Copying the
+    /// whole body and scanning the whole canvas instead would make a 56 px ball
+    /// and a 512 px one pay the same per-pixel overhead for a few hundred
+    /// seam pixels.
     pub fn frame(&mut self, spin: Option<&Spin>) -> &[Pixel] {
         let Some(spin) = spin.filter(|spin| spin.visible()) else {
             return &self.body;
@@ -314,11 +314,11 @@ impl Renderer {
         &self.frame
     }
 
- /// Undo the previous frame: put its seam pixels back the way the cached
- /// body has them and zero their coverage.
- /// `coverage == 0` doubles as "this pixel was never written this frame",
- /// and that only holds because every pixel a frame touches is zeroed here
- /// before the next one starts.
+    /// Undo the previous frame: put its seam pixels back the way the cached
+    /// body has them and zero their coverage.
+    /// `coverage == 0` doubles as "this pixel was never written this frame",
+    /// and that only holds because every pixel a frame touches is zeroed here
+    /// before the next one starts.
     fn restore(&mut self) {
         for index in self.touched.drain(..) {
             let index = index as usize;
@@ -335,10 +335,10 @@ impl Renderer {
 /// the unit disk (screen space, y down).
 pub fn sphere_point_color(nx: f32, ny: f32, albedo: [u8; 3]) -> [u8; 3] {
     let nz = (1.0 - nx * nx - ny * ny).max(0.0).sqrt();
- // Key light: upper left, slightly in front of the ball.
+    // Key light: upper left, slightly in front of the ball.
     let lambert = (nx * -0.44 + ny * -0.52 + nz * 0.73).max(0.0);
     let rim = (1.0 - nz).powf(2.6) * 0.55;
- // Light bouncing off the surface the ball floats above.
+    // Light bouncing off the surface the ball floats above.
     let bounce = (ny * 0.55 + nx * 0.18).max(0.0) * (1.0 - nz).powf(2.0) * 0.24;
     let body = 0.30 + 0.92 * lambert + bounce;
     let glow = lighten(albedo, 0.62);
@@ -405,7 +405,7 @@ fn render_body(geometry: &Geometry, albedo: [u8; 3]) -> Vec<Pixel> {
     let (cx, cy) = geometry.center;
     let radius = geometry.radius;
     let halo = geometry.halo_radius();
- // The halo hangs slightly below the sphere, which reads as weight.
+    // The halo hangs slightly below the sphere, which reads as weight.
     let halo_cy = cy + radius * 0.06;
     let inv_radius = 1.0 / radius;
     let samples = (SUPERSAMPLE * SUPERSAMPLE) as f32;
@@ -428,9 +428,9 @@ fn render_body(geometry: &Geometry, albedo: [u8; 3]) -> Vec<Pixel> {
                         acc_a += 255.0;
                         continue;
                     }
- // Falloff outside the silhouette: the only depth cue a
- // transparent window can carry (a cast shadow would be
- // clipped away).
+                    // Falloff outside the silhouette: the only depth cue a
+                    // transparent window can carry (a cast shadow would be
+                    // clipped away).
                     let hx = px - cx;
                     let hy = py - halo_cy;
                     let distance = (hx * hx + hy * hy).sqrt();
@@ -449,8 +449,8 @@ fn render_body(geometry: &Geometry, albedo: [u8; 3]) -> Vec<Pixel> {
             if acc_a < 0.5 {
                 continue;
             }
- // Both accumulators are already premultiplied, so one divide by
- // the sample count finishes the average.
+            // Both accumulators are already premultiplied, so one divide by
+            // the sample count finishes the average.
             pixels[y * size + x] = pack(
                 acc_a / samples,
                 acc_r / samples,
@@ -492,8 +492,8 @@ fn draw_rim_arc(pixels: &mut [Pixel], geometry: &Geometry, albedo: [u8; 3]) {
             if distance < ring - half - 1.0 || distance > reach {
                 continue;
             }
- // atan2 gives -pi..pi; the arc is defined in 0..tau so shift into
- // that range rather than splitting the test in two.
+            // atan2 gives -pi..pi; the arc is defined in 0..tau so shift into
+            // that range rather than splitting the test in two.
             let mut angle = dy.atan2(dx);
             if angle < 0.0 {
                 angle += TAU;
@@ -522,7 +522,7 @@ struct Mask<'a> {
 }
 
 impl Mask<'_> {
- /// Keep the strongest coverage, and remember the first write to a pixel.
+    /// Keep the strongest coverage, and remember the first write to a pixel.
     #[inline]
     fn put(&mut self, index: usize, value: f32) {
         if value > self.coverage[index] {
@@ -562,8 +562,8 @@ fn rasterise_seams(
     let sheen_half = (SHEEN_WIDTH * scale).max(0.6) * 0.5;
     let offset = (SHEEN_OFFSET.0 * scale, SHEEN_OFFSET.1 * scale);
     let size = geometry.size;
- // Fast spin reads as strobing with a single stroke; lagging ghosts restore
- // the sense of motion.
+    // Fast spin reads as strobing with a single stroke; lagging ghosts restore
+    // the sense of motion.
     let ghosts = if speed > 0.18 { 2 } else { 0 };
 
     for ghost in 0..=ghosts {
@@ -751,9 +751,9 @@ mod tests {
         renderer.snapshot()[(y * size + x) as usize]
     }
 
- /// Pixel at the middle of the canvas. Tests probe the sphere by offset from
- /// here rather than by absolute coordinates, so resizing the ball moves the
- /// probe with it.
+    /// Pixel at the middle of the canvas. Tests probe the sphere by offset from
+    /// here rather than by absolute coordinates, so resizing the ball moves the
+    /// probe with it.
     fn middle(renderer: &Renderer) -> (u32, u32) {
         let half = renderer.geometry().size / 2;
         (half, half)
@@ -763,7 +763,7 @@ mod tests {
         Spin { angle, speed }
     }
 
- /// Pixels that differ between the animated frame and the static body.
+    /// Pixels that differ between the animated frame and the static body.
     fn changed_pixels(renderer: &mut Renderer, spin: &Spin) -> usize {
         let body = renderer.snapshot().to_vec();
         renderer
@@ -781,22 +781,22 @@ mod tests {
     #[test]
     fn geometry_matches_the_logical_window() {
         let g = geometry();
- // 56 px design size at two thirds is a 37 px window.
+        // 56 px design size at two thirds is a 37 px window.
         assert_eq!(g.size, 37);
         let expected = g.size as f32 / 2.0 - BALL_INSET_LOGICAL;
         assert!((g.radius - expected).abs() < 0.01, "radius {}", g.radius);
- // The halo must still fit inside the window, or it gets clipped.
+        // The halo must still fit inside the window, or it gets clipped.
         assert!(g.halo_radius() < g.size as f32 / 2.0);
     }
 
     #[test]
     fn geometry_scales_with_dpi() {
         let g = Geometry::for_scale(1.5);
- // 37 px at 150 % rounds to 56 physical pixels; the inset is 2.67
- // logical pixels, so the radius is 28 - 4 == 24.
+        // 37 px at 150 % rounds to 56 physical pixels; the inset is 2.67
+        // logical pixels, so the radius is 28 - 4 == 24.
         assert_eq!(g.size, 56);
         assert!((g.radius - 24.0).abs() < 0.01, "radius {}", g.radius);
- // Same proportions, so the ball looks identical at any DPI.
+        // Same proportions, so the ball looks identical at any DPI.
         let ratio = (BALL_SIZE_LOGICAL / 2.0 - BALL_INSET_LOGICAL) / BALL_SIZE_LOGICAL;
         assert!((g.radius / g.size as f32 - ratio).abs() < 0.01);
     }
@@ -835,8 +835,8 @@ mod tests {
     fn the_lit_side_is_brighter_than_the_shadow_side() {
         let renderer = Renderer::new(geometry(), IDLE_COLOR);
         let (cx, cy) = middle(&renderer);
- // Upper left is where the key light sits; lower right is the shadow.
- // The offsets are a quarter of the radius either side of the centre.
+        // Upper left is where the key light sits; lower right is the shadow.
+        // The offsets are a quarter of the radius either side of the centre.
         let step = (renderer.geometry().radius * 0.25) as u32;
         let lit = luma(at(&renderer, cx - step, cy - step));
         let shadow = luma(at(&renderer, cx + step, cy + step));
@@ -860,8 +860,8 @@ mod tests {
     fn the_silhouette_is_antialiased() {
         let renderer = Renderer::new(geometry(), IDLE_COLOR);
         let size = renderer.geometry().size;
- // Somewhere along the rim there has to be a partly transparent pixel,
- // otherwise the sphere would have a hard stair-stepped edge.
+        // Somewhere along the rim there has to be a partly transparent pixel,
+        // otherwise the sphere would have a hard stair-stepped edge.
         let mut partial = 0;
         for y in 0..size {
             for x in 0..size {
@@ -895,10 +895,10 @@ mod tests {
         let renderer = Renderer::new(geometry(), IDLE_COLOR);
         let g = renderer.geometry();
         let (_, cy) = middle(&renderer);
- // Walk out from the right edge of the sphere along the middle row. The
- // halo is nudged down a little, so the band *above* the sphere is only
- // about a pixel wide and the samples there would be mostly the
- // sphere's own antialiasing; sideways the band is its full width.
+        // Walk out from the right edge of the sphere along the middle row. The
+        // halo is nudged down a little, so the band *above* the sphere is only
+        // about a pixel wide and the samples there would be mostly the
+        // sphere's own antialiasing; sideways the band is its full width.
         let first = (g.center.0 + g.radius + 0.5).ceil() as u32;
         let alphas: Vec<u8> = (first..g.size)
             .map(|x| (at(&renderer, x, cy) >> 24) as u8)
@@ -906,7 +906,7 @@ mod tests {
         let inner = alphas[0];
         assert!(inner > 0, "no halo at the rim: {alphas:?}");
         assert!(inner < 40, "halo too strong: {inner}");
- // Monotonic outwards, so the halo reads as a glow and not as a ring.
+        // Monotonic outwards, so the halo reads as a glow and not as a ring.
         assert!(
             alphas.windows(2).all(|pair| pair[0] >= pair[1]),
             "halo is not monotonic: {alphas:?}"
@@ -919,24 +919,24 @@ mod tests {
         let edge = g.size as i32;
         let (x, y) = g.default_origin((0, 0, 1920, 1040), 20);
         assert_eq!(x, 1920 - edge - 20);
- // The work area already stops at the taskbar, so this is the row just
- // above it rather than the bottom of the screen.
+        // The work area already stops at the taskbar, so this is the row just
+        // above it rather than the bottom of the screen.
         assert_eq!(y, 1040 - edge - 20);
 
- // A primary monitor to the left of (0, 0) has a negative work area.
+        // A primary monitor to the left of (0, 0) has a negative work area.
         let (x, _) = g.default_origin((-1920, 0, 0, 1080), 20);
         assert_eq!(x, -edge - 20);
 
- // A work area smaller than the ball still yields its top-left corner
- // instead of a negative position, which would be off-screen.
+        // A work area smaller than the ball still yields its top-left corner
+        // instead of a negative position, which would be off-screen.
         assert_eq!(g.default_origin((0, 0, 20, 20), 20), (0, 0));
     }
 
     #[test]
     fn the_corner_placement_tracks_the_dpi() {
- // A 150 % desktop: the ball is 56 physical pixels across and keeps a
- // 30 px gap, which is what a hard-coded gap would get wrong — the ball
- // would creep into the corner as the scale rises.
+        // A 150 % desktop: the ball is 56 physical pixels across and keeps a
+        // 30 px gap, which is what a hard-coded gap would get wrong — the ball
+        // would creep into the corner as the scale rises.
         let scale = 1.5;
         let g = Geometry::for_scale(scale);
         assert_eq!(g.size, 56);
@@ -946,7 +946,7 @@ mod tests {
             g.default_origin((0, 0, 1920, 1032), edge_margin(scale)),
             (1920 - 56 - 30, 1032 - 56 - 30)
         );
- // A nonsense scale falls back to 100 % rather than a zero gap.
+        // A nonsense scale falls back to 100 % rather than a zero gap.
         assert_eq!(edge_margin(f32::NAN), 20);
         assert_eq!(edge_margin(0.0), 20);
     }
@@ -956,7 +956,7 @@ mod tests {
         let mut renderer = Renderer::new(geometry(), ACTIVE_COLOR);
         let rest = spinner(1.7, 0.0);
         assert_eq!(changed_pixels(&mut renderer, &rest), 0);
- // No spin at all takes the same branch, and shares the cached body.
+        // No spin at all takes the same branch, and shares the cached body.
         assert_eq!(renderer.frame(None).as_ptr(), renderer.snapshot().as_ptr());
     }
 
@@ -965,9 +965,9 @@ mod tests {
         let mut renderer = Renderer::new(geometry(), ACTIVE_COLOR);
         let spin = spinner(0.0, SPIN_MAX_RAD_PER_SEC);
         let changed = changed_pixels(&mut renderer, &spin);
- // Five meridians over a 48 px sphere: a few hundred pixels at least.
+        // Five meridians over a 48 px sphere: a few hundred pixels at least.
         assert!(changed > 150, "only {changed} pixels changed");
- // ...but nothing like the whole ball, or the shading is gone.
+        // ...but nothing like the whole ball, or the shading is gone.
         assert!(changed < 1400, "{changed} pixels changed");
     }
 
@@ -1004,9 +1004,9 @@ mod tests {
             if pixel == base {
                 continue;
             }
- // A seam may only shade a pixel the body already painted solid:
- // never introduce alpha outside the sphere, and never thicken the
- // antialiased silhouette.
+            // A seam may only shade a pixel the body already painted solid:
+            // never introduce alpha outside the sphere, and never thicken the
+            // antialiased silhouette.
             let (x, y) = (index as u32 % aspect, index as u32 / aspect);
             assert_eq!(base >> 24, 255, "seam touched a partial pixel at ({x},{y})");
             assert_eq!(pixel >> 24, 255, "seam changed alpha at ({x},{y})");
@@ -1037,9 +1037,9 @@ mod tests {
             },
             &mut run,
         );
- // One run has a single alpha for its whole length; only a meridian
- // whose samples overlap itself could push coverage above that. Summed
- // coverage (the bug the rim arc had) would drive the joints to 1.0.
+        // One run has a single alpha for its whole length; only a meridian
+        // whose samples overlap itself could push coverage above that. Summed
+        // coverage (the bug the rim arc had) would drive the joints to 1.0.
         let peak = groove.iter().fold(0.0f32, |a, b| a.max(*b));
         let ceiling = (64.0 + 92.0) / 255.0;
         assert!(peak <= ceiling + 1.0e-3, "groove peak {peak} > {ceiling}");
@@ -1060,7 +1060,7 @@ mod tests {
             .filter(|(pixel, base)| pixel != base && *base >> 24 == 255)
             .map(|(pixel, base)| luma(*pixel) as f32 / luma(*base).max(1) as f32)
             .fold(1.0f32, f32::min);
- // The darkest a groove may go is a shade, not a hole in the ball.
+        // The darkest a groove may go is a shade, not a hole in the ball.
         assert!(worst > 0.40, "darkest seam pixel kept only {worst:.2}");
     }
 
@@ -1091,13 +1091,13 @@ mod tests {
         let mut renderer = Renderer::new(Geometry::for_scale(2.0), ACTIVE_COLOR);
         let spin = spinner(0.2, SPIN_MAX_RAD_PER_SEC);
         let changed = changed_pixels(&mut renderer, &spin);
- // A 2x ball is four times the area, so it carries roughly four times
- // the seam pixels; a few hundred would mean the stroke did not scale.
+        // A 2x ball is four times the area, so it carries roughly four times
+        // the seam pixels; a few hundred would mean the stroke did not scale.
         assert!(changed > 900, "only {changed} pixels changed at 2x");
     }
 
- /// The incremental frame has to be indistinguishable from one drawn from
- /// scratch — that is the invariant the dirty-region bookkeeping rests on.
+    /// The incremental frame has to be indistinguishable from one drawn from
+    /// scratch — that is the invariant the dirty-region bookkeeping rests on.
     #[test]
     fn an_animated_frame_matches_a_freshly_drawn_one() {
         let mut marching = Renderer::new(geometry(), ACTIVE_COLOR);
@@ -1115,8 +1115,8 @@ mod tests {
         }
     }
 
- /// A still frame hands out the cached body even though the frame buffer
- /// still holds the previous seams, and the next rotation starts clean.
+    /// A still frame hands out the cached body even though the frame buffer
+    /// still holds the previous seams, and the next rotation starts clean.
     #[test]
     fn a_still_frame_between_two_spins_leaves_nothing_behind() {
         let mut renderer = Renderer::new(geometry(), ACTIVE_COLOR);
@@ -1128,8 +1128,8 @@ mod tests {
         assert_eq!(carried, fresh.frame(Some(&later)).to_vec());
     }
 
- /// What the bookkeeping buys: a frame writes a few hundred pixels, not the
- /// 3 136 of a 56 px canvas (and certainly not the 262 144 of a 512 px one).
+    /// What the bookkeeping buys: a frame writes a few hundred pixels, not the
+    /// 3 136 of a 56 px canvas (and certainly not the 262 144 of a 512 px one).
     #[test]
     fn a_frame_only_touches_the_pixels_it_draws() {
         for scale in [1.0f32, 2.0] {
@@ -1144,7 +1144,7 @@ mod tests {
                 .count();
             let touched = renderer.lit.len() + renderer.dark.len();
             assert!(touched > 0, "no seam pixels recorded at {scale}x");
- // Every pixel that changed was composited, so the lists cover them.
+            // Every pixel that changed was composited, so the lists cover them.
             assert!(touched >= changed, "touched {touched} < changed {changed}");
             let canvas = renderer.geometry().size.pow(2) as usize;
             assert!(
@@ -1158,14 +1158,14 @@ mod tests {
     fn a_still_ball_with_nothing_to_reach_keeps_no_timer() {
         assert_eq!(frame_interval_ms(0.0, 0.0), None);
         assert_eq!(frame_interval_ms(SPIN_STOP_RAD_PER_SEC, 0.0), None);
- // Junk must not turn into a busy loop.
+        // Junk must not turn into a busy loop.
         assert_eq!(frame_interval_ms(f32::NAN, f32::NAN), None);
         assert_eq!(frame_interval_ms(-3.0, -1.0), None);
     }
 
- /// The animation timer is armed by the target, not just by the current
- /// speed — otherwise a stopped ball that is asked to turn would never get
- /// a frame, since the poll no longer draws one.
+    /// The animation timer is armed by the target, not just by the current
+    /// speed — otherwise a stopped ball that is asked to turn would never get
+    /// a frame, since the poll no longer draws one.
     #[test]
     fn a_ball_that_has_just_been_asked_to_turn_gets_a_timer() {
         assert_eq!(
@@ -1176,7 +1176,7 @@ mod tests {
             frame_interval_ms(0.0, SPIN_MIN_RAD_PER_SEC),
             Some(FRAME_MS_SLOW)
         );
- // Coasting down keeps drawing until the ball really stops.
+        // Coasting down keeps drawing until the ball really stops.
         assert_eq!(frame_interval_ms(4.0, 0.0), Some(FRAME_MS_FAST));
         assert_eq!(frame_interval_ms(1.0, 0.0), Some(FRAME_MS_SLOW));
     }
@@ -1190,7 +1190,7 @@ mod tests {
         assert!((trickle - SPIN_MIN_RAD_PER_SEC).abs() < 1.0e-3, "{trickle}");
         let line = spin_target_for(SPIN_RATE_CEIL);
         assert!((line - SPIN_MAX_RAD_PER_SEC).abs() < 1.0e-3, "{line}");
- // Monotonic across the whole window, and clamped outside it.
+        // Monotonic across the whole window, and clamped outside it.
         let mut previous = 0.0;
         for step in 0..40 {
             let rate = SPIN_RATE_FLOOR * 10f32.powf(step as f32 * 0.12);
@@ -1204,7 +1204,7 @@ mod tests {
     #[test]
     fn spin_up_and_coast_down_are_smooth() {
         let mut spin = Spin::default();
- // 60 Hz for a second: spin-up must arrive but never overshoot.
+        // 60 Hz for a second: spin-up must arrive but never overshoot.
         for _ in 0..60 {
             spin.advance(1.0 / 60.0, 6.0);
         }
@@ -1215,7 +1215,7 @@ mod tests {
         );
         assert!(spin.angle > 0.0 && spin.angle < TAU);
 
- // Cutting traffic coasts down, deliberately slower than it spun up.
+        // Cutting traffic coasts down, deliberately slower than it spun up.
         let mut coasting = spin;
         for _ in 0..10 {
             coasting.advance(1.0 / 60.0, 0.0);
@@ -1238,16 +1238,16 @@ mod tests {
         assert!(spin.speed <= SPIN_MAX_RAD_PER_SEC);
     }
 
- /// Where an animation frame's time actually goes: the whole canvas (copy,
- /// two mask fills, a full scan) or just the seams.
- /// Ignored by default because a timing run on a CI runner says more about
- /// the runner than about the code; run it with
- /// `cargo test --release -- --ignored --nocapture frame_time_per_scale`.
+    /// Where an animation frame's time actually goes: the whole canvas (copy,
+    /// two mask fills, a full scan) or just the seams.
+    /// Ignored by default because a timing run on a CI runner says more about
+    /// the runner than about the code; run it with
+    /// `cargo test --release -- --ignored --nocapture frame_time_per_scale`.
     #[test]
     #[ignore = "timing measurement; run with --ignored --nocapture"]
     fn frame_time_per_scale() {
- // 1x is the usual 56 px ball; 2x is a 200 % desktop; 9x sits at the
- // 512 px ceiling `Geometry::for_scale` clamps to.
+        // 1x is the usual 56 px ball; 2x is a 200 % desktop; 9x sits at the
+        // 512 px ceiling `Geometry::for_scale` clamps to.
         for scale in [1.0f32, 1.5, 2.0, 9.0] {
             for speed in [SPIN_MIN_RAD_PER_SEC, SPIN_MAX_RAD_PER_SEC] {
                 let mut renderer = Renderer::new(Geometry::for_scale(scale), ACTIVE_COLOR);
@@ -1267,14 +1267,14 @@ mod tests {
                     "scale {scale:>4.1} speed {speed:>5.2} rad/s -> {:>3} px, {per_frame:>8.1} us/frame",
                     renderer.geometry().size
                 );
- // Loose enough for a loaded machine, tight enough to catch a
- // frame that fell off a cliff.
+                // Loose enough for a loaded machine, tight enough to catch a
+                // frame that fell off a cliff.
                 assert!(per_frame < 20_000.0, "{per_frame} us/frame");
             }
         }
     }
 
- /// The same measurement for the still path, which should cost nothing.
+    /// The same measurement for the still path, which should cost nothing.
     #[test]
     #[ignore = "timing measurement; run with --ignored --nocapture"]
     fn still_frame_costs_nothing() {

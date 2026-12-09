@@ -4,12 +4,12 @@ use std::sync::{Arc, Mutex};
 
 use tokio::sync::{mpsc, Notify};
 
-use crate::certs::CertService;
-use crate::config::{self, DomainSet, Endpoints};
+use crate::cert::certs::CertService;
+use crate::core::config::{self, DomainSet, Endpoints};
 use crate::logging::LogFn;
-use crate::proxy::GhxServer;
-use crate::resolver::DomainResolver;
-use crate::syscfg::{self, ProxySnapshot, TakeoverState};
+use crate::net::proxy::GhxServer;
+use crate::net::resolver::DomainResolver;
+use crate::system::syscfg::{self, ProxySnapshot, TakeoverState};
 
 /// `CORE_WARMUP_TIMEOUT`.
 pub const CORE_WARMUP_TIMEOUT: f64 = 12.0;
@@ -103,7 +103,7 @@ pub struct Takeover {
     pac: ProxySnapshot,
     pac_applied: bool,
     /// Which PAC registry values were actually written, for rollback.
-    pac_apply_result: Option<crate::syscfg::PacApplyResult>,
+    pac_apply_result: Option<crate::system::syscfg::PacApplyResult>,
     /// The PAC URL we wrote to the registry, for transactional restore.
     pac_url_written: Option<String>,
     /// Whether we attempted hosts takeover (even if it failed and fell back).
@@ -529,7 +529,7 @@ impl Engine {
         let trust = tokio::task::spawn_blocking(move || {
             prepared.ensure_ca()?;
             prepared.prewarm()?;
-            Ok::<bool, crate::certs::CertError>(prepared.install_trust())
+            Ok::<bool, crate::cert::certs::CertError>(prepared.install_trust())
         })
         .await
         .map_err(|error| format!("证书准备失败：{error}"))?
@@ -555,7 +555,7 @@ impl Engine {
         };
 
         let endpoints = Endpoints::new();
-        let on_update: crate::resolver::UpdateFn = {
+        let on_update: crate::net::resolver::UpdateFn = {
             let engine = Arc::downgrade(self);
             Arc::new(move |host: &str, ips: &[String]| {
                 if let Some(engine) = engine.upgrade() {
@@ -627,7 +627,7 @@ impl Engine {
         }
 
         // Warm up the eight core domains, but never block start-up on it.
-        let warmup_progress: crate::resolver::ProgressFn = {
+        let warmup_progress: crate::net::resolver::ProgressFn = {
             let engine = Arc::downgrade(self);
             Arc::new(move |done: usize, total: usize| {
                 if let Some(engine) = engine.upgrade() {

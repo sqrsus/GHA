@@ -10,7 +10,7 @@ use tokio::task::JoinSet;
 use tokio::time::timeout;
 use tokio_rustls::TlsConnector;
 
-use crate::config;
+use crate::core::config;
 
 /// How long an idle per-key serialization lock stays in the map (#4).
 const LOCK_TTL: Duration = Duration::from_secs(3600);
@@ -26,16 +26,45 @@ pub const SYSTEM_SERVER: &str = "system";
 pub const RESOLVE_GRACE: f64 = 0.6;
 const MAX_BODY: usize = 1024 * 1024;
 
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug)]
 pub enum DnsError {
-    #[error("{0}")]
     Message(String),
-    #[error(transparent)]
-    Http(#[from] HttpError),
-    #[error(transparent)]
-    Io(#[from] std::io::Error),
-    #[error("TLS 失败：{0}")]
+    Http(HttpError),
+    Io(std::io::Error),
     Tls(String),
+}
+
+impl std::fmt::Display for DnsError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            DnsError::Message(msg) => write!(f, "{msg}"),
+            DnsError::Http(e) => write!(f, "{e}"),
+            DnsError::Io(e) => write!(f, "{e}"),
+            DnsError::Tls(msg) => write!(f, "TLS 失败：{msg}"),
+        }
+    }
+}
+
+impl std::error::Error for DnsError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            DnsError::Http(e) => Some(e),
+            DnsError::Io(e) => Some(e),
+            _ => None,
+        }
+    }
+}
+
+impl From<HttpError> for DnsError {
+    fn from(e: HttpError) -> Self {
+        DnsError::Http(e)
+    }
+}
+
+impl From<std::io::Error> for DnsError {
+    fn from(e: std::io::Error) -> Self {
+        DnsError::Io(e)
+    }
 }
 
 // `ring` is required (not `aws-lc-rs`) because the Windows cross-build must not
@@ -438,18 +467,40 @@ use std::io;
 
 use tokio::io::{AsyncRead, AsyncReadExt};
 
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug)]
 pub enum HttpError {
-    #[error("响应头不完整")]
     IncompleteHead,
-    #[error("响应头格式错误")]
     MalformedHead,
-    #[error("响应体超过上限")]
     BodyTooLarge,
-    #[error("分块编码错误：{0}")]
     BadChunk(&'static str),
-    #[error(transparent)]
-    Io(#[from] io::Error),
+    Io(io::Error),
+}
+
+impl std::fmt::Display for HttpError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            HttpError::IncompleteHead => write!(f, "响应头不完整"),
+            HttpError::MalformedHead => write!(f, "响应头格式错误"),
+            HttpError::BodyTooLarge => write!(f, "响应体超过上限"),
+            HttpError::BadChunk(msg) => write!(f, "分块编码错误：{msg}"),
+            HttpError::Io(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+impl std::error::Error for HttpError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            HttpError::Io(e) => Some(e),
+            _ => None,
+        }
+    }
+}
+
+impl From<io::Error> for HttpError {
+    fn from(e: io::Error) -> Self {
+        HttpError::Io(e)
+    }
 }
 
 /// A parsed response head.
