@@ -18,12 +18,12 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use gha::certs::CertService;
-use gha::config::{self, DomainSet, Endpoints};
-use gha::dns::DnsClient;
-use gha::engine::{self, Engine, Event};
-use gha::proxy::GhxServer;
-use gha::resolver::DomainResolver;
+use gha::app::engine::{self, Engine, Event};
+use gha::cert::certs::CertService;
+use gha::core::config::{self, DomainSet, Endpoints};
+use gha::net::dns::DnsClient;
+use gha::net::proxy::GhxServer;
+use gha::net::resolver::DomainResolver;
 
 const USAGE: &str = "\
 gha — GitHub 访问加速器（Rust 重写版）
@@ -44,7 +44,7 @@ gha — GitHub 访问加速器（Rust 重写版）
 /// What the window front end is asked for. On Windows this is the real type
 /// from the window module; elsewhere it exists only so the signatures match.
 #[cfg(windows)]
-type GuiOptions = gha::window::Options;
+type GuiOptions = gha::ui::window::Options;
 #[cfg(not(windows))]
 #[derive(Clone, Copy, Default)]
 #[allow(dead_code)]
@@ -120,14 +120,16 @@ fn main() -> std::process::ExitCode {
         }
         Some("--run") => {
             #[cfg(windows)]
-            if !gha::syscfg::acquire_instance_lock() {
+            if !gha::system::syscfg::acquire_instance_lock() {
                 eprintln!("gha: 已在运行中，请勿重复启动");
                 0
             } else {
                 runtime.block_on(run_headless())
             }
             #[cfg(not(windows))]
-            { runtime.block_on(run_headless()) }
+            {
+                runtime.block_on(run_headless())
+            }
         }
         Some(other) => {
             eprintln!("gha: 未知参数 {other}\n\n{USAGE}");
@@ -172,7 +174,7 @@ fn check() -> u8 {
     println!("TLS 后端    ring（rustls）");
     println!(
         "接管支持    {}",
-        if gha::syscfg::supported() {
+        if gha::system::syscfg::supported() {
             "是"
         } else {
             "否（非 Windows）"
@@ -183,7 +185,7 @@ fn check() -> u8 {
         println!("根证书指纹  {}", certs.thumbprint());
         println!(
             "hosts 状态  {}",
-            if gha::syscfg::hosts_applied() {
+            if gha::system::syscfg::hosts_applied() {
                 "已接管"
             } else {
                 "未接管"
@@ -191,7 +193,7 @@ fn check() -> u8 {
         );
         println!(
             "hosts 可写  {}",
-            if gha::syscfg::can_write_hosts() {
+            if gha::system::syscfg::can_write_hosts() {
                 "是"
             } else {
                 "否（将使用系统代理）"
@@ -306,11 +308,11 @@ async fn run_headless() -> u8 {
 #[cfg(windows)]
 fn run_gui(options: GuiOptions) -> std::process::ExitCode {
     hide_own_console();
-    if !gha::syscfg::acquire_instance_lock() {
+    if !gha::system::syscfg::acquire_instance_lock() {
+        use windows::core::w;
         use windows::Win32::UI::WindowsAndMessaging::{
             MessageBoxW, MB_ICONINFORMATION, MB_OK, MB_SYSTEMMODAL,
         };
-        use windows::core::w;
         // SAFETY: the strings are static; the call is fire-and-forget.
         unsafe {
             let _ = MessageBoxW(
@@ -322,7 +324,7 @@ fn run_gui(options: GuiOptions) -> std::process::ExitCode {
         }
         return std::process::ExitCode::SUCCESS;
     }
-    let code = gha::window::run(options);
+    let code = gha::ui::window::run(options);
     if options.selftest {
         println!("GUI SELFTEST OK");
     }
