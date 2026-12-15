@@ -9,7 +9,6 @@ use tokio::net::TcpListener;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-pub const SSH_PORT_BASE: u16 = 22;
 pub const GIT_PORT_BASE: u16 = 9418;
 pub const HTTP_PORT_BASE: u16 = 80;
 pub const HTTPS_PORT_BASE: u16 = 443;

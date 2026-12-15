@@ -161,7 +161,6 @@ fn check() -> u8 {
         config::HTTPS_PORT_BASE,
         config::HTTP_PORT_BASE,
         config::GIT_PORT_BASE,
-        config::SSH_PORT_BASE,
         config::PROXY_PORT_BASE,
     ] {
         let state = if config::can_bind(port) {

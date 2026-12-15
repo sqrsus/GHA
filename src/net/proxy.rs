@@ -24,7 +24,6 @@ enum Kind {
     Http,
     Proxy,
     Git,
-    Ssh,
 }
 
 pub struct GhxServer {
@@ -77,12 +76,12 @@ impl GhxServer {
             .unwrap_or(0)
     }
 
-    /// `start`: pick every port up front, bind all five, and
+    /// `start`: pick every port up front, bind all four, and
     /// only then start accepting.
-    /// `strict` requires all transparent-takeover ports (HTTPS, HTTP, Git,
-    /// SSH) to bind at their standard numbers. That is the hosts-file
+    /// `strict` requires all transparent-takeover ports (HTTPS, HTTP, Git)
+    /// to bind at their standard numbers. That is the hosts-file
     /// mode: the hosts entries carry no port, so a browser or git client
-    /// would still dial 443/80/9418/22 and nothing would answer if any of
+    /// would still dial 443/80/9418 and nothing would answer if any of
     /// those ports drifted. In PAC mode the port is advertised, so
     /// falling back is fine.
     pub async fn start(self: &Arc<Self>, strict: bool) -> Result<BTreeMap<String, u16>, String> {
@@ -98,9 +97,6 @@ impl GhxServer {
         let (git_listener, git_port) =
             config::bind_port(config::GIT_PORT_BASE, &used, self.host.as_str()).await?;
         used.push(git_port);
-        let (ssh_listener, ssh_port) =
-            config::bind_port(config::SSH_PORT_BASE, &used, self.host.as_str()).await?;
-        used.push(ssh_port);
         let (proxy_listener, proxy_port) =
             config::bind_port(config::PROXY_PORT_BASE, &used, self.host.as_str()).await?;
 
@@ -115,9 +111,6 @@ impl GhxServer {
             if git_port != config::GIT_PORT_BASE {
                 missing.push(config::GIT_PORT_BASE);
             }
-            if ssh_port != config::SSH_PORT_BASE {
-                missing.push(config::SSH_PORT_BASE);
-            }
             if !missing.is_empty() {
                 return Err(format!(
                     "以下标准端口已被占用，hosts 模式无法透明接管：{:?}，请先腾出它们再启动",
@@ -130,7 +123,6 @@ impl GhxServer {
         ports.insert("https".to_string(), https_port);
         ports.insert("http".to_string(), http_port);
         ports.insert("git".to_string(), git_port);
-        ports.insert("ssh".to_string(), ssh_port);
         ports.insert("proxy".to_string(), proxy_port);
         *self.ports.lock().expect("port lock") = ports.clone();
 
@@ -138,7 +130,6 @@ impl GhxServer {
         self.spawn_acceptor(http_listener, Kind::Http);
         self.spawn_acceptor(proxy_listener, Kind::Proxy);
         self.spawn_acceptor(git_listener, Kind::Git);
-        self.spawn_acceptor(ssh_listener, Kind::Ssh);
         Ok(ports)
     }
 
@@ -198,7 +189,6 @@ impl GhxServer {
             Kind::Http => self.handle_http(stream).await,
             Kind::Proxy => self.handle_proxy(stream).await,
             Kind::Git => self.handle_git(stream).await,
-            Kind::Ssh => self.handle_ssh(stream).await,
         }
     }
 
@@ -295,13 +285,9 @@ impl GhxServer {
         self.reverse_http(conn, "http", 80, Some(head)).await;
     }
 
-    /// `_handle_git` / `_handle_ssh` .
+    /// `_handle_git` .
     async fn handle_git(&self, stream: TcpStream) {
         self.raw_reverse(stream, "github.com", 9418).await;
-    }
-
-    async fn handle_ssh(&self, stream: TcpStream) {
-        self.raw_reverse(stream, "github.com", 22).await;
     }
 }
 
@@ -742,7 +728,7 @@ impl GhxServer {
         self.pump(client, upstream).await;
     }
 
-    /// `_raw_reverse` — the git:// and ssh listeners.
+    /// `_raw_reverse` — the git:// listener.
     pub(crate) async fn raw_reverse(&self, stream: TcpStream, host: &str, port: u16) {
         let peer = peer_of(&stream);
         let client = Conn::new(stream, peer);

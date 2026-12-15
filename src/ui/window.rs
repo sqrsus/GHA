@@ -8,9 +8,16 @@
 //! The whole interface is the ball. A double left click toggles the tunnel, a
 //! right click opens the native context menu (一键加速 / 停止加速, 关于, 退出),
 //! and dragging it moves it.
+//!
+//! The process also owns a system-tray icon on a separate hidden window.
+//! Every `thread_local!` initializer below is already `const`;
+//! clippy's lint fires on the macro span rather than the individual statics.
+#![allow(clippy::missing_const_for_thread_local)]
 
+use std::cell::Cell;
 use std::ffi::c_void;
 use std::process::ExitCode;
+use std::ptr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -29,20 +36,23 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::UI::HiDpi::GetDpiForSystem;
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
-use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::UI::Shell::{
+    ShellExecuteW, Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE,
+    NOTIFYICONDATAW,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, BringWindowToTop, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu,
-    DestroyWindow, DispatchMessageW, GetCursorPos, GetForegroundWindow, GetMessageW,
-    GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, KillTimer, LoadCursorW,
-    MessageBoxW, PostMessageW, PostQuitMessage, RegisterClassW, SetForegroundWindow, SetTimer,
-    SetWindowLongPtrW, SetWindowPos, ShowWindow, TrackPopupMenu, TranslateMessage,
-    UpdateLayeredWindow, CS_DBLCLKS, GWLP_USERDATA, HTCLIENT, HTTRANSPARENT, HWND_TOPMOST,
-    IDC_ARROW, IDYES, MB_DEFBUTTON2, MB_ICONQUESTION, MB_ICONWARNING, MB_OK, MB_SETFOREGROUND,
-    MB_TOPMOST, MB_YESNO, MF_SEPARATOR, MF_STRING, MSG, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SWP_NOZORDER, SW_SHOWNOACTIVATE, SW_SHOWNORMAL, TPM_RETURNCMD, TPM_RIGHTBUTTON, ULW_ALPHA,
+    DestroyWindow, DispatchMessageW, GetCursorPos, GetForegroundWindow, GetMessageW, GetWindowRect,
+    GetWindowThreadProcessId, IsWindow, KillTimer, LoadCursorW, LoadIconW, MessageBoxW,
+    PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SetForegroundWindow,
+    SetTimer, SetWindowPos, ShowWindow, TrackPopupMenu, TranslateMessage, UpdateLayeredWindow,
+    CS_DBLCLKS, HTCLIENT, HTTRANSPARENT, HWND_TOPMOST, IDC_ARROW, IDI_APPLICATION, IDYES,
+    MB_DEFBUTTON2, MB_ICONQUESTION, MB_ICONWARNING, MB_OK, MB_SETFOREGROUND, MB_TOPMOST, MB_YESNO,
+    MF_SEPARATOR, MF_STRING, MSG, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+    SW_SHOWNOACTIVATE, SW_SHOWNORMAL, TPM_RETURNCMD, TPM_RIGHTBUTTON, ULW_ALPHA, WM_APP,
     WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
     WM_MOUSEMOVE, WM_NCHITTEST, WM_NULL, WM_PAINT, WM_RBUTTONUP, WM_TIMER, WNDCLASSW,
-    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    WNDCLASS_STYLES, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 use crate::app::engine::{self, Engine, Event, RunState, STOP_WATCHDOG};
@@ -54,6 +64,19 @@ const CLASS_NAME: PCWSTR = w!("GhaFloatingBall");
 const WINDOW_NAME: PCWSTR = w!("GitHub一键加速");
 /// Opened by the context menu's 「关于」 item.
 const REPO_URL: &str = "https://github.com/sqrsus/GHA";
+/// The tray icon lives on its own hidden window so that destroying the
+/// ball never takes the user's last visible entry point with it.
+const TRAY_CLASS_NAME: PCWSTR = w!("GhaTrayIcon");
+const TRAY_WINDOW_NAME: PCWSTR = w!("gha-tray");
+const TRAY_ID: u32 = 1;
+/// Private messages: shell callback and "quit requested by the ball menu".
+const WM_TRAY_NOTIFY: u32 = WM_APP + 1;
+const WM_TRAY_QUIT: u32 = WM_APP + 2;
+/// Tray context menu commands.
+const TRAY_SHOW: usize = 1;
+const TRAY_TOGGLE: usize = 2;
+const TRAY_ABOUT: usize = 3;
+const TRAY_QUIT: usize = 4;
 /// Timer that advances the spin animation.
 const TIMER_SPIN: usize = 1;
 /// Timer that drains engine events, samples throughput and checks deadlines.
@@ -525,7 +548,7 @@ impl BallWindow {
 
         if let Some(deadline) = self.selftest_deadline {
             if Instant::now() >= deadline {
-                self.exit_now(window);
+                self.request_exit(window);
                 return;
             }
         }
@@ -698,14 +721,21 @@ impl BallWindow {
         }
     }
 
-    /// Exit from the menu. Stopping the accelerator is the part that needs a
-    /// confirmation, because it silently changes the system proxy settings.
+    /// Exit is decided by the tray, which owns the process-lifetime entry
+    /// point. Forward the request there; the confirmation and the engine
+    /// shutdown both live in `GuiHost::request_exit`.
     fn request_exit(&mut self, window: HWND) {
-        if self.engine.is_some() && !self.confirm(window, "加速仍在运行，退出会停止加速。继续？")
-        {
-            return;
+        let tray = TRAY_WINDOW.with(|slot| slot.get());
+        if !tray.is_invalid() {
+            // SAFETY: the tray window is owned by this process and still alive.
+            unsafe {
+                let _ = PostMessageW(Some(tray), WM_TRAY_QUIT, WPARAM(0), LPARAM(0));
+            }
+        } else {
+            // Tray creation failed: keep the old self-contained exit path.
+            QUITTING.with(|slot| slot.set(true));
+            self.exit_now(window);
         }
-        self.exit_now(window);
     }
 
     fn exit_now(&mut self, window: HWND) {
@@ -748,25 +778,6 @@ impl BallWindow {
             );
         }
         self.dialog = false;
-    }
-
-    /// Yes/no prompt. The default button is 「否」 so an accidental Enter keeps
-    /// the app alive.
-    fn confirm(&mut self, window: HWND, text: &str) -> bool {
-        let body = HSTRING::from(text);
-        let caption = HSTRING::from("GitHub一键加速");
-        self.dialog = true;
-        // SAFETY: as above; the answer drives a plain boolean.
-        let answer = unsafe {
-            MessageBoxW(
-                Some(window),
-                PCWSTR(body.as_ptr()),
-                PCWSTR(caption.as_ptr()),
-                MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2 | MB_SETFOREGROUND | MB_TOPMOST,
-            ) == IDYES
-        };
-        self.dialog = false;
-        answer
     }
 }
 
@@ -943,7 +954,8 @@ fn build_runtime() -> Option<tokio::runtime::Runtime> {
         .ok()
 }
 
-/// Show the ball and pump messages until the window closes.
+/// Install the tray icon and the ball, then pump messages until the
+/// tray-driven exit path posts `WM_QUIT`.
 pub fn run(options: Options) -> ExitCode {
     // Preview mode spins a hard-coded rate and never starts the engine, so it
     // does not need a runtime at all.
@@ -958,7 +970,7 @@ pub fn run(options: Options) -> ExitCode {
     let handle = runtime.as_ref().map(|runtime| runtime.handle().clone());
     let (events_tx, events_rx) = mpsc::unbounded_channel();
 
-    // SAFETY: this is the GUI thread; the instance handle and the class are
+    // SAFETY: this is the GUI thread; the instance handle and the classes are
     // process-wide and stay alive for the whole message loop.
     unsafe {
         let instance = match GetModuleHandleW(None) {
@@ -979,75 +991,37 @@ pub fn run(options: Options) -> ExitCode {
             return ExitCode::FAILURE;
         }
 
-        let scale = GetDpiForSystem() as f32 / 96.0;
-        let geometry = Geometry::for_scale(scale);
-        let edge = geometry.size as i32;
-        // Always the bottom-right corner of the primary monitor's work area.
-        // Nothing is remembered, so a monitor that was unplugged, rearranged or
-        // rescaled since the last run cannot leave the ball off-screen; asking
-        // the monitor for `rcWork` (rather than SPI_GETWORKAREA) also keeps it
-        // above the taskbar wherever the taskbar happens to be docked.
-        let (x, y) = geometry.default_origin(work_area(), ball::edge_margin(scale));
+        let host = Box::new(GuiHost::new(
+            HINSTANCE::from(instance),
+            handle,
+            events_tx,
+            events_rx,
+            options,
+        ));
+        let host_ptr = Box::into_raw(host);
+        HOST.with(|slot| slot.set(host_ptr));
 
-        let created = CreateWindowExW(
-            // LAYERED gives per-pixel alpha, TOOLWINDOW keeps it off the
-            // taskbar and out of Alt+Tab, NOACTIVATE stops it stealing focus
-            // from whatever the user is doing.
-            WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
-            CLASS_NAME,
-            WINDOW_NAME,
-            WS_POPUP,
-            x,
-            y,
-            edge,
-            edge,
-            None,
-            None,
-            Some(HINSTANCE::from(instance)),
-            None,
-        );
-        let window = match created {
-            Ok(window) if !window.is_invalid() => window,
-            _ => return ExitCode::FAILURE,
-        };
+        // The tray goes up first: even a failed ball startup leaves a visible
+        // way out instead of an orphaned process.
+        if !(*host_ptr).init_tray() {
+            eprintln!("gha: 系统托盘创建失败，仅悬浮球可用");
+        }
+        let started = (*host_ptr).spawn_ball();
 
-        let ball = match BallWindow::new(window, scale, options, handle, events_tx, events_rx) {
-            Some(ball) => ball,
-            None => {
-                let _ = DestroyWindow(window);
-                return ExitCode::FAILURE;
+        if started {
+            let mut message = MSG::default();
+            loop {
+                let received = GetMessageW(&mut message, None, 0, 0);
+                if received.0 <= 0 {
+                    break;
+                }
+                let _ = TranslateMessage(&message);
+                DispatchMessageW(&message);
             }
-        };
-        SetWindowLongPtrW(
-            window,
-            GWLP_USERDATA,
-            Box::into_raw(Box::new(ball)) as isize,
-        );
-        // Timers may only be armed once GWLP_USERDATA holds the state.
-        if let Some(ball) = ball_at(window) {
-            (*ball).start(window);
         }
 
-        let _ = ShowWindow(window, SW_SHOWNOACTIVATE);
-        let _ = SetWindowPos(
-            window,
-            Some(HWND_TOPMOST),
-            0,
-            0,
-            0,
-            0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-        );
-
-        let mut message = MSG::default();
-        loop {
-            let received = GetMessageW(&mut message, None, 0, 0);
-            if received.0 <= 0 {
-                break;
-            }
-            let _ = TranslateMessage(&message);
-            DispatchMessageW(&message);
-        }
+        HOST.with(|slot| slot.set(ptr::null_mut()));
+        drop(Box::from_raw(host_ptr));
     }
 
     // Give the engine a moment to finish restoring the system settings.
@@ -1060,9 +1034,13 @@ pub fn run(options: Options) -> ExitCode {
 /// The live state hung off the window, or null before it is set.
 /// SAFETY: only valid on the GUI thread, and only after the pointer in
 /// `GWLP_USERDATA` was installed.
-fn ball_at(window: HWND) -> Option<*mut BallWindow> {
-    let pointer = unsafe { GetWindowLongPtrW(window, GWLP_USERDATA) } as *mut BallWindow;
-    (!pointer.is_null()).then_some(pointer)
+fn ball_at(_window: HWND) -> Option<*mut BallWindow> {
+    // SAFETY: `HOST` is set for the whole message loop in `run` and cleared
+    // only after the loop ends, and this runs on the GUI thread.
+    let host = unsafe { HOST.with(|slot| slot.get()).as_mut() }?;
+    host.ball_state
+        .as_mut()
+        .map(|state| state.as_mut() as *mut BallWindow)
 }
 
 /// SAFETY: called by Windows on the GUI thread with a handle this module
@@ -1151,13 +1129,438 @@ unsafe extern "system" fn window_proc(
             LRESULT(0)
         }
         WM_DESTROY => {
-            if let Some(ball) = state {
-                drop(Box::from_raw(ball));
-                SetWindowLongPtrW(window, GWLP_USERDATA, 0);
+            // The ball is no longer the process owner: the tray icon is.
+            // Keep `ball_state` in the host so an engine still restoring
+            // system settings is not dropped here, and so the tray can show
+            // the ball again. Only the tray-driven exit path ends the loop.
+            if let Some(host) = HOST.with(|slot| slot.get()).as_mut() {
+                host.ball = None;
+                if QUITTING.with(|slot| slot.get()) {
+                    PostQuitMessage(0);
+                }
             }
-            PostQuitMessage(0);
             LRESULT(0)
         }
         _ => DefWindowProcW(window, message, wparam, lparam),
+    }
+}
+
+// ---- Process-lifetime tray shell -----------------------------------------
+
+thread_local! {
+    /// The one `GuiHost` alive for the message loop. A raw pointer rather
+    /// than `RefCell`: a modal message box re-enters the loop, and a second
+    /// mutable borrow would panic.
+    static HOST: Cell<*mut GuiHost> = const { Cell::new(ptr::null_mut()) };
+    /// Tray window, used by the ball menu to request an exit.
+    static TRAY_WINDOW: Cell<HWND> = const { Cell::new(HWND(ptr::null_mut())) };
+    /// Set by the tray exit path; the ball's WM_DESTROY consults it.
+    static QUITTING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Process-lifetime UI state. The tray owns the process; the ball is only a
+/// replaceable view, so losing it never strands the user in Task Manager.
+struct GuiHost {
+    instance: HINSTANCE,
+    runtime: Option<tokio::runtime::Handle>,
+    events_tx: UnboundedSender<Event>,
+    events_rx: Option<UnboundedReceiver<Event>>,
+    options: Options,
+    /// Valid while the ball window exists; `None` after it was destroyed.
+    ball: Option<HWND>,
+    /// Kept across window destruction so the engine and its event stream
+    /// survive until the process really exits.
+    ball_state: Option<Box<BallWindow>>,
+    tray: Option<TrayIcon>,
+    /// Explorer rebuilds the taskbar on restart, which drops every shell
+    /// notification icon. This registered message tells us to re-add ours.
+    taskbar_created: u32,
+}
+
+impl GuiHost {
+    fn new(
+        instance: HINSTANCE,
+        runtime: Option<tokio::runtime::Handle>,
+        events_tx: UnboundedSender<Event>,
+        events_rx: UnboundedReceiver<Event>,
+        options: Options,
+    ) -> Self {
+        Self {
+            instance,
+            runtime,
+            events_tx,
+            events_rx: Some(events_rx),
+            options,
+            ball: None,
+            ball_state: None,
+            tray: None,
+            // SAFETY: registering a private window message with a static name.
+            taskbar_created: unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) },
+        }
+    }
+
+    /// Install the tray before the ball: a failed ball startup still leaves
+    /// a visible way to quit.
+    fn init_tray(&mut self) -> bool {
+        match TrayIcon::new(self.instance) {
+            Some(tray) => {
+                TRAY_WINDOW.with(|slot| slot.set(tray.window));
+                self.tray = Some(tray);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Create (or recreate) the ball window. The first call consumes the
+    /// receiver made in `run`; later calls get a fresh channel. An engine
+    /// started before a recreation keeps its old sender, so it still
+    /// accelerates — only its status display may be stale.
+    fn spawn_ball(&mut self) -> bool {
+        let scale = unsafe { GetDpiForSystem() } as f32 / 96.0;
+        let geometry = Geometry::for_scale(scale);
+        let edge = geometry.size as i32;
+        let (x, y) = geometry.default_origin(work_area(), ball::edge_margin(scale));
+
+        let (tx, rx) = match self.events_rx.take() {
+            Some(rx) => (self.events_tx.clone(), rx),
+            None => mpsc::unbounded_channel(),
+        };
+        self.events_tx = tx.clone();
+
+        // SAFETY: the ball class was registered on the GUI thread and the
+        // host outlives the message loop.
+        unsafe {
+            let created = CreateWindowExW(
+                WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
+                CLASS_NAME,
+                WINDOW_NAME,
+                WS_POPUP,
+                x,
+                y,
+                edge,
+                edge,
+                None,
+                None,
+                Some(self.instance),
+                None,
+            );
+            let window = match created {
+                Ok(window) if !window.is_invalid() => window,
+                _ => {
+                    self.events_rx = Some(rx);
+                    return false;
+                }
+            };
+            let Some(mut state) =
+                BallWindow::new(window, scale, self.options, self.runtime.clone(), tx, rx)
+            else {
+                let _ = DestroyWindow(window);
+                let (tx, rx) = mpsc::unbounded_channel();
+                self.events_tx = tx;
+                self.events_rx = Some(rx);
+                return false;
+            };
+            state.start(window);
+            self.ball_state = Some(Box::new(state));
+            self.ball = Some(window);
+
+            let _ = ShowWindow(window, SW_SHOWNOACTIVATE);
+            let _ = SetWindowPos(
+                window,
+                Some(HWND_TOPMOST),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+            true
+        }
+    }
+
+    /// Bring the ball back. Restoring an existing window (the common case)
+    /// keeps the engine and its event stream intact; a truly destroyed
+    /// window is recreated.
+    fn restore_ball(&mut self) {
+        let alive = self
+            .ball
+            .is_some_and(|window| unsafe { IsWindow(Some(window)).as_bool() });
+        if alive {
+            let window = self.ball.expect("checked above");
+            let scale = unsafe { GetDpiForSystem() } as f32 / 96.0;
+            let geometry = Geometry::for_scale(scale);
+            let (x, y) = geometry.default_origin(work_area(), ball::edge_margin(scale));
+            let edge = geometry.size as i32;
+            unsafe {
+                let _ = ShowWindow(window, SW_SHOWNOACTIVATE);
+                let _ = SetWindowPos(window, Some(HWND_TOPMOST), x, y, edge, edge, SWP_NOACTIVATE);
+            }
+            if let Some(state) = self.ball_state.as_mut() {
+                state.retune(window, scale);
+                state.repaint(window);
+                state.sync_timers(window);
+            }
+            return;
+        }
+        self.ball_state = None;
+        self.ball = None;
+        let _ = self.spawn_ball();
+    }
+
+    fn tray_menu(&self) -> Option<TrayAction> {
+        self.tray.as_ref()?.show_menu()
+    }
+
+    /// Re-register the icon after Explorer rebuilt the taskbar. Without this
+    /// the "last visible entry point" silently disappears on shell restart.
+    fn re_add_tray(&mut self) {
+        if let Some(tray) = self.tray.as_mut() {
+            tray.re_add();
+        }
+    }
+
+    fn on_tray_action(&mut self, action: TrayAction) {
+        match action {
+            TrayAction::ShowBall => self.restore_ball(),
+            TrayAction::Toggle => {
+                self.restore_ball();
+                if let (Some(window), Some(state)) = (self.ball, self.ball_state.as_mut()) {
+                    state.toggle_boost(window);
+                }
+            }
+            TrayAction::About => open_url(REPO_URL),
+            TrayAction::Quit => self.request_exit(),
+        }
+    }
+
+    /// The only path that ends the message loop. The host owns the decision
+    /// because it can see the engine without reaching into the ball.
+    fn request_exit(&mut self) {
+        let active = self
+            .ball_state
+            .as_ref()
+            .is_some_and(|state| state.engine.is_some());
+        if active && !confirm_dialog(self.ball, "加速仍在运行，退出会停止加速。继续？")
+        {
+            return;
+        }
+        QUITTING.with(|slot| slot.set(true));
+        // Take the state out before `exit_now` destroys the window: WM_DESTROY
+        // re-enters this host through `HOST` and must not alias a live `&mut`.
+        let state = self.ball_state.take();
+        if let (Some(window), Some(mut state)) = (self.ball, state) {
+            state.exit_now(window);
+        } else {
+            // SAFETY: ending our own message loop.
+            unsafe {
+                PostQuitMessage(0);
+            }
+        }
+    }
+}
+
+impl Drop for GuiHost {
+    fn drop(&mut self) {
+        // A window destroyed by the system never went through `request_exit`;
+        // make sure system settings do not keep a gone run's state.
+        if let Some(engine) = self.ball_state.as_ref().and_then(|s| s.engine.as_ref()) {
+            engine.stop();
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum TrayAction {
+    ShowBall,
+    Toggle,
+    About,
+    Quit,
+}
+
+/// A hidden top-level host window plus the shell notification icon. Its
+/// lifetime is the process's, not the ball's.
+struct TrayIcon {
+    window: HWND,
+    data: NOTIFYICONDATAW,
+}
+
+impl TrayIcon {
+    fn new(instance: HINSTANCE) -> Option<Self> {
+        // SAFETY: all handles are owned by this process and released in Drop.
+        unsafe {
+            let class = WNDCLASSW {
+                style: WNDCLASS_STYLES(0),
+                lpfnWndProc: Some(tray_proc),
+                hInstance: instance,
+                lpszClassName: TRAY_CLASS_NAME,
+                ..Default::default()
+            };
+            if RegisterClassW(&class) == 0 {
+                return None;
+            }
+            // A real (but never shown) top-level window, not HWND_MESSAGE:
+            // `TaskbarCreated` is broadcast only to top-level windows, so a
+            // message-only host would never learn that Explorer restarted.
+            // TOOLWINDOW + NOACTIVATE keep it out of Alt+Tab and the taskbar.
+            let window = CreateWindowExW(
+                WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                TRAY_CLASS_NAME,
+                TRAY_WINDOW_NAME,
+                WS_POPUP,
+                0,
+                0,
+                0,
+                0,
+                None,
+                None,
+                Some(instance),
+                None,
+            )
+            .ok()?;
+            if window.is_invalid() {
+                return None;
+            }
+
+            let mut data = NOTIFYICONDATAW {
+                cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+                hWnd: window,
+                uID: TRAY_ID,
+                uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP,
+                uCallbackMessage: WM_TRAY_NOTIFY,
+                hIcon: LoadIconW(None, IDI_APPLICATION).unwrap_or_default(),
+                ..Default::default()
+            };
+            let tip: Vec<u16> = "GitHub一键加速"
+                .encode_utf16()
+                .chain(std::iter::once(0))
+                .collect();
+            let count = tip.len().min(data.szTip.len());
+            data.szTip[..count].copy_from_slice(&tip[..count]);
+            if !Shell_NotifyIconW(NIM_ADD, &data).as_bool() {
+                let _ = DestroyWindow(window);
+                return None;
+            }
+            Some(Self { window, data })
+        }
+    }
+
+    /// Shell restart destroys the taskbar and every icon on it; re-add ours
+    /// with the exact same data block.
+    fn re_add(&mut self) {
+        // SAFETY: our own hidden window and a data block kept in sync.
+        unsafe {
+            let _ = Shell_NotifyIconW(NIM_ADD, &self.data);
+        }
+    }
+
+    fn show_menu(&self) -> Option<TrayAction> {
+        // SAFETY: the menu is created and destroyed here; `TrackPopupMenu`
+        // is a documented modal call on our own hidden window.
+        unsafe {
+            let menu = CreatePopupMenu().ok()?;
+            let _ = AppendMenuW(menu, MF_STRING, TRAY_SHOW, w!("显示悬浮球"));
+            let _ = AppendMenuW(menu, MF_STRING, TRAY_TOGGLE, w!("开始 / 停止加速"));
+            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+            let _ = AppendMenuW(menu, MF_STRING, TRAY_ABOUT, w!("关于"));
+            let _ = AppendMenuW(menu, MF_STRING, TRAY_QUIT, w!("退出"));
+
+            let mut point = POINT::default();
+            let _ = GetCursorPos(&mut point);
+            // A hidden window cannot truly take foreground, but this call plus
+            // the WM_NULL afterwards is the documented fix for a menu that
+            // otherwise refuses to close on an outside click.
+            let _ = SetForegroundWindow(self.window);
+            let chosen = TrackPopupMenu(
+                menu,
+                TPM_RETURNCMD | TPM_RIGHTBUTTON,
+                point.x,
+                point.y,
+                None,
+                self.window,
+                None,
+            );
+            let _ = DestroyMenu(menu);
+            let _ = PostMessageW(Some(self.window), WM_NULL, WPARAM(0), LPARAM(0));
+
+            match chosen.0 as usize {
+                TRAY_SHOW => Some(TrayAction::ShowBall),
+                TRAY_TOGGLE => Some(TrayAction::Toggle),
+                TRAY_ABOUT => Some(TrayAction::About),
+                TRAY_QUIT => Some(TrayAction::Quit),
+                _ => None,
+            }
+        }
+    }
+}
+
+impl Drop for TrayIcon {
+    fn drop(&mut self) {
+        // SAFETY: undo NIM_ADD and the window creation, in reverse order.
+        unsafe {
+            let _ = Shell_NotifyIconW(NIM_DELETE, &self.data);
+            let _ = DestroyWindow(self.window);
+        }
+    }
+}
+
+/// Yes/no prompt for the process-owned exit path.
+fn confirm_dialog(owner: Option<HWND>, text: &str) -> bool {
+    let body = HSTRING::from(text);
+    let caption = HSTRING::from("GitHub一键加速");
+    unsafe {
+        MessageBoxW(
+            owner,
+            PCWSTR(body.as_ptr()),
+            PCWSTR(caption.as_ptr()),
+            MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2 | MB_SETFOREGROUND | MB_TOPMOST,
+        ) == IDYES
+    }
+}
+
+/// SAFETY: called on the GUI thread with the hidden window this module
+/// created; `HOST` is live until `run` clears it after the message loop.
+unsafe extern "system" fn tray_proc(
+    window: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match message {
+        WM_TRAY_NOTIFY => {
+            if let Some(host) = HOST.with(|slot| slot.get()).as_mut() {
+                match lparam.0 as u32 {
+                    WM_LBUTTONDBLCLK => host.restore_ball(),
+                    WM_RBUTTONUP | WM_LBUTTONUP => {
+                        if let Some(action) = host.tray_menu() {
+                            host.on_tray_action(action);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            LRESULT(0)
+        }
+        WM_TRAY_QUIT => {
+            if let Some(host) = HOST.with(|slot| slot.get()).as_mut() {
+                host.request_exit();
+            }
+            LRESULT(0)
+        }
+        _ => {
+            // `TaskbarCreated` is a runtime-registered message, so it cannot
+            // appear in the match arms above.
+            let taskbar_created = HOST
+                .with(|slot| slot.get().as_ref())
+                .map(|host| host.taskbar_created)
+                .unwrap_or(0);
+            if taskbar_created != 0 && message == taskbar_created {
+                if let Some(host) = HOST.with(|slot| slot.get()).as_mut() {
+                    host.re_add_tray();
+                }
+                return LRESULT(0);
+            }
+            DefWindowProcW(window, message, wparam, lparam)
+        }
     }
 }
